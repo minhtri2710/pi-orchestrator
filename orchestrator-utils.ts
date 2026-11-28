@@ -42,3 +42,18 @@ export function advancePlan(value: Plan, action: "complete_step" | "replan" | "f
   }
   return value;
 }
+
+export type Role = { model: string; thinking?: string };
+export type Roles = { planner?: Role; executor?: Role };
+const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+/** `provider/id [thinking]` for a role, `off` to clear it; anything else throws with the usage. */
+export function parseRole(args: string): Role | null {
+  const [model, thinking, ...rest] = args.trim().split(/\s+/).filter(Boolean);
+  if (model === "off" && thinking === undefined) return null;
+  if (!model || !/^[^/\s]+\/\S+$/.test(model) || rest.length || (thinking !== undefined && !LEVELS.includes(thinking))) throw new Error(`Use provider/id [${LEVELS.join("|")}], or off`);
+  return thinking ? { model, thinking } : { model };
+}
+/** The role a plan phase runs in: planning before approval, executing after it; none when the mode is off. */
+export function roleFor(enabled: boolean, approved: boolean, roles: Roles): Role | undefined {
+  return enabled ? (approved ? roles.executor : roles.planner) : undefined;
+}

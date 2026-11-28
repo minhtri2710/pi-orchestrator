@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { advancePlan, approvePlan, availableDispatchTools, restoreTools, validatePlanSteps } from "./orchestrator-utils.ts";
+import { advancePlan, approvePlan, availableDispatchTools, parseRole, restoreTools, roleFor, validatePlanSteps } from "./orchestrator-utils.ts";
 
 function fixture() {
   return { id: "p1", goal: "change", approved: true, phase: "execute" as const, createdAt: "now", steps: [
@@ -64,4 +64,16 @@ test("re-approving a plan in review phase preserves review and allows finish", (
 test("validatePlanSteps rejects duplicate step IDs", () => {
   assert.doesNotThrow(() => validatePlanSteps([{ id: "one" }, { id: "two" }]));
   assert.throws(() => validatePlanSteps([{ id: "one" }, { id: "one" }]), /Duplicate plan step id: one/);
+});
+
+test("a role is provider/id with an optional thinking level, or off; the plan phase picks the planner, approval the executor", () => {
+  assert.deepEqual(parseRole("cliproxyapi/gpt-6.2-sol xhigh"), { model: "cliproxyapi/gpt-6.2-sol", thinking: "xhigh" });
+  assert.deepEqual(parseRole(" anthropic/claude "), { model: "anthropic/claude" });
+  assert.equal(parseRole("off"), null);
+  for (const bad of ["", "claude", "a/b huge", "a/b high extra"]) assert.throws(() => parseRole(bad), /provider\/id/);
+  const roles = { planner: { model: "a/plan" }, executor: { model: "b/run" } };
+  assert.equal(roleFor(true, false, roles), roles.planner);
+  assert.equal(roleFor(true, true, roles), roles.executor);
+  assert.equal(roleFor(false, true, roles), undefined);
+  assert.equal(roleFor(true, true, { planner: roles.planner }), undefined);
 });
