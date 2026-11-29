@@ -66,9 +66,11 @@ async function loadState(ctx: ExtensionContext, recoverOnly: boolean, gen: numbe
   executionApproved = false;
   initialized = true;
   reconcileMode();
-  // Approval does not outlive the runtime, so neither do the workers it dispatched.
-  // In the background: an abort waits for a worker's running tool, which would hold up the caller's tool call.
-  if (plan?.dispatched?.length) void stopDispatched(ctx).then(() => gen === generation ? saveState() : undefined).catch((error) => ctx.ui.setStatus("pi-orchestrator", error instanceof Error ? error.message : String(error)));
+  // Approval does not outlive the runtime, so neither does the executor model: planning resumes on the planner or the session's model.
+  const held = originalModel;
+  try { await applyRole(ctx); } catch (error) { ctx.ui.notify(`Orchestrator could not switch models: ${error instanceof Error ? error.message : String(error)}`, "warning"); }
+  // Nor do the workers it dispatched. In the background: an abort waits for a worker's running tool, which would hold up the caller's tool call.
+  if (plan?.dispatched?.length || originalModel !== held) void stopDispatched(ctx).then(() => gen === generation ? saveState() : undefined).catch((error) => ctx.ui.setStatus("pi-orchestrator", error instanceof Error ? error.message : String(error)));
 }
 async function ensureInitialized(ctx: ExtensionContext, recoverOnly = false) {
   // Loops: the awaited load may have been recover-only, opening no runtime, or made stale by a new session.
@@ -96,7 +98,7 @@ async function saveState() {
 async function applyRole(ctx: ExtensionContext) {
   const role = roleFor(enabled, executionApproved, roles);
   const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
-  if (role && current && !originalModel) originalModel = { model: current, thinking: piRef.getThinkingLevel() };
+  const own = current ? { model: current, thinking: piRef.getThinkingLevel() } : null;
   // A phase without a role runs on the session's own model, also while the mode is on.
   const target = role ?? originalModel ?? undefined;
   if (!target) return;
@@ -106,6 +108,8 @@ async function applyRole(ctx: ExtensionContext) {
     if (!model || !(await piRef.setModel(model))) { ctx.ui.notify(`Orchestrator: ${target.model} is not available; staying on ${current ?? "the current model"}.`, "warning"); return; }
   }
   if (target.thinking) piRef.setThinkingLevel(target.thinking as Parameters<ExtensionAPI["setThinkingLevel"]>[0]);
+  // Kept only once a role has switched the session, so a model the user picks after a failed switch is theirs.
+  if (role && !originalModel) originalModel = own;
   // Forgotten only once restored, so a failed restore is retried by the next switch.
   if (!enabled) originalModel = null;
 }
