@@ -69,3 +69,159 @@ test("the session runs on the planner while planning, the executor once approved
     await closeRuntime(ctx);
   }
 });
+
+test("an open or close in flight is shared with another copy of the module, as after a /reload", async () => {
+  const copy = "./durable-runtime.ts?copy";
+  const other: typeof import("./durable-runtime.ts") = await import(copy);
+  const ctx = context(`memory-${crypto.randomUUID()}`);
+  const opening = getRuntime(ctx);
+  assert.equal(await other.hasRuntime(ctx), true);
+  await opening;
+  await other.closeRuntime(ctx);
+  assert.equal(await hasRuntime(ctx), false);
+});
+
+/** One orchestrator instance on a fake Pi: `setModel` fails for models named in `failing`, and throws with `throwOnSwitch`. */
+async function orchestratorHarness() {
+  const { default: orchestrator } = await import("./index.ts");
+  const commands: Record<string, any> = {}, tools: Record<string, any> = {}, handlers: Record<string, Function> = {};
+  const models: Record<string, any> = { "s/own": { provider: "s", id: "own" }, "a/plan": { provider: "a", id: "plan" }, "b/run": { provider: "b", id: "run" } };
+  const state = { model: models["s/own"], notes: [] as string[], failing: new Set<string>(), throwOnSwitch: false, confirm: async () => true, executeTool: async (..._args: any[]): Promise<any> => ({ result: { content: [], details: {} }, isError: false }) };
+  let active = ["read", "bash", "edit"];
+  const pi = {
+    on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
+    getAllTools: () => ["read", "bash", "edit", "orchestrator_plan", "orchestrator_review", "orchestrator_dispatch", "teamwork_workflow"].map((name) => ({ name })),
+    getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: () => {},
+    setModel: async (next: any) => { if (state.throwOnSwitch) throw new Error("switch broke"); if (state.failing.has(`${next.provider}/${next.id}`)) return false; state.model = next; return true; },
+    getThinkingLevel: () => "medium", setThinkingLevel: () => {},
+  };
+  orchestrator(pi as any);
+  const make = (sessionId = `memory-${crypto.randomUUID()}`, dir = "") => ({ cwd: process.cwd(), hasUI: true, get model() { return state.model; },
+    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => dir },
+    get tools() { return [{ name: "teamwork_workflow" }]; }, executeTool: (...args: any[]) => state.executeTool(...args),
+    modelRegistry: { getAll: () => [], getProvider: () => undefined, find: (provider: string, id: string) => models[`${provider}/${id}`] },
+    ui: { notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: () => {} } }) as any;
+  const ctx = make();
+  const run = (command: string, c = ctx) => commands.orchestrator.handler(command, c);
+  const plan = (c = ctx) => tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }] }, undefined, undefined, c);
+  const review = (action: string, stepId?: string, c = ctx) => tools.orchestrator_review.execute("t", { action, stepId, evidence: "e" }, undefined, undefined, c);
+  const blocked = async (c = ctx) => Boolean((await handlers.tool_call({ toolName: "bash" }, c))?.block);
+  const start = async (c = ctx) => { handlers.session_start({}, c); };
+  const close = async () => { await handlers.session_shutdown({ reason: "quit" }, ctx); };
+  await start();
+  return { state, ctx, make, run, plan, review, blocked, start, close, tools, handlers };
+}
+
+test("write tools stay blocked while the state is loading or failed to load", async () => {
+  const h = await orchestratorHarness();
+  try {
+    // A session directory under a regular file: the state database cannot even be looked up.
+    const broken = h.make(undefined, `${new URL(import.meta.url).pathname}/sessions`);
+    await h.start(broken);
+    assert.equal(await h.blocked(broken), true);
+    await h.start();
+    assert.equal(await h.blocked(), false);
+  } finally { await h.close(); }
+});
+
+test("a load begun by an earlier session start does not overwrite the later session", async () => {
+  const h = await orchestratorHarness();
+  const old = h.make();
+  try {
+    await h.plan(old);
+    assert.equal(await h.blocked(old), true);
+    await h.start(old);
+    const fresh = h.make();
+    await h.start(fresh);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(await h.blocked(fresh), false);
+  } finally { await h.handlers.session_shutdown({ reason: "quit" }, old); await h.close(); }
+});
+
+test("a command that waits for a recovery-only load still opens the durable state", async () => {
+  const h = await orchestratorHarness();
+  try {
+    await h.start();
+    await h.run("planner a/plan");
+    assert.match(h.state.notes.at(-1)!, /planner: a\/plan/);
+  } finally { await h.run("planner off"); await h.close(); }
+});
+
+test("approval refuses a plan replaced while the confirmation was open", async () => {
+  const h = await orchestratorHarness();
+  try {
+    await h.plan();
+    h.state.confirm = async () => { await h.plan(); return true; };
+    await h.run("approve");
+    assert.match(h.state.notes.at(-1)!, /plan changed/);
+    assert.equal(await h.blocked(), true);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("a phase without a role runs on the session's model, and a failed restore is retried", async () => {
+  const h = await orchestratorHarness();
+  try {
+    await h.run("planner a/plan");
+    await h.plan();
+    assert.equal(h.state.model.id, "plan");
+    await h.run("approve");
+    assert.equal(h.state.model.id, "own", "no executor: execution goes back to the session's model");
+    await h.review("replan");
+    assert.equal(h.state.model.id, "plan");
+    await h.run("planner off");
+    assert.equal(h.state.model.id, "own", "clearing the planner while planning goes back too");
+    await h.run("planner a/plan");
+    h.state.failing.add("s/own");
+    await h.run("off");
+    assert.equal(h.state.model.id, "plan");
+    h.state.failing.clear();
+    await h.run("on");
+    await h.run("off");
+    assert.equal(h.state.model.id, "own", "the session's model survives a failed restore");
+  } finally { await h.run("planner off"); await h.close(); }
+});
+
+test("finish needs execution approved in this runtime", async () => {
+  const h = await orchestratorHarness();
+  try {
+    await h.plan();
+    await h.run("approve");
+    await h.review("complete_step", "one");
+    await h.start();
+    await assert.rejects(h.review("finish"), /no approved active plan/);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("teamwork workflows a plan dispatched are cancelled when it loses approval, or named when they cannot be", async () => {
+  const h = await orchestratorHarness();
+  const key = Symbol.for("pi-teamwork.host"), host = globalThis as Record<symbol, unknown>;
+  const cancelled: string[][] = [];
+  try {
+    host[key] = { version: 1, cancel: async (_ctx: unknown, ids: readonly string[]) => { cancelled.push([...ids]); } };
+    // The wait for the workflow stops, the workflow does not: only an update has carried its id.
+    h.state.executeTool = async (_name, _args, options) => { options.onUpdate({ content: [], details: { id: "w1" } }); return { result: { content: [], details: {} }, isError: true }; };
+    const dispatch = () => h.tools.orchestrator_dispatch.execute("t", { tool: "teamwork_workflow", arguments: {} }, undefined, undefined, h.ctx);
+    await h.plan();
+    await h.run("approve");
+    await dispatch();
+    await h.review("replan");
+    assert.deepEqual(cancelled, [["w1"]]);
+    await h.run("approve");
+    await dispatch();
+    delete host[key];
+    await h.run("off");
+    assert.match(h.state.notes.at(-2)!, /could not cancel teamwork workflows w1/);
+  } finally { delete host[key]; await h.close(); }
+});
+
+test("the state is saved even when the model switch throws", async () => {
+  const h = await orchestratorHarness();
+  try {
+    await h.run("planner a/plan");
+    h.state.throwOnSwitch = true;
+    await assert.rejects(h.plan(), /switch broke/);
+    h.state.throwOnSwitch = false;
+    await h.start();
+    assert.equal(await h.blocked(), true, "the plan was saved, so plan mode survives the reload");
+  } finally { h.state.failing.clear(); await h.run("off"); await h.run("planner off"); await h.close(); }
+});

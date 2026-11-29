@@ -12,8 +12,9 @@ import type { ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-
 export type DurableRuntime = { harness: DurableHarness; registry: Registry; models: MutableModels };
 type CachedRuntime = DurableRuntime & { sessionId: string; releaseLock: () => Promise<void>; persistent: boolean };
 const KEY = Symbol.for("pi-durable-extension.runtimes");
-const pending = new Map<string, Promise<CachedRuntime>>();
-const closing = new Map<string, Promise<void>>();
+// Shared across module instances, as the runtimes are: another copy of this module (a /reload) sees opens and closes.
+const pending: Map<string, Promise<CachedRuntime>> = ((globalThis as Record<symbol, any>)[Symbol.for("pi-durable-extension.opening")] ??= new Map());
+const closing: Map<string, Promise<void>> = ((globalThis as Record<symbol, any>)[Symbol.for("pi-durable-extension.closing")] ??= new Map());
 function runtimes(): Map<string, CachedRuntime> {
   const global = globalThis as typeof globalThis & { [KEY]?: Map<string, CachedRuntime> };
   return (global[KEY] ??= new Map());
@@ -118,15 +119,16 @@ export async function closeRuntime(ctx: ExtensionContext) {
   const { path } = pathFor(ctx);
   const alreadyClosing = closing.get(path);
   if (alreadyClosing) return alreadyClosing;
-  let runtime = runtimes().get(path);
-  const opening = pending.get(path);
-  if (!runtime && opening) runtime = await opening;
-  if (!runtime) return;
-  runtimes().delete(path);
-  const closingRuntime = runtime.harness.close(BACKGROUND_CONTEXT).finally(async () => {
-    await runtime!.releaseLock();
-    closing.delete(path);
-  });
+  const found = runtimes().get(path), opening = pending.get(path);
+  if (!found && !opening) return;
+  // Registered before any await, so an open that finishes meanwhile sees the close and waits for it.
+  const closingRuntime = (async () => {
+    const runtime = found ?? await opening!.catch(() => undefined);
+    if (!runtime) return;
+    if (runtimes().get(path) === runtime) runtimes().delete(path);
+    try { await runtime.harness.close(BACKGROUND_CONTEXT); }
+    finally { await runtime.releaseLock(); }
+  })().finally(() => closing.delete(path));
   closing.set(path, closingRuntime);
   await closingRuntime;
 }
