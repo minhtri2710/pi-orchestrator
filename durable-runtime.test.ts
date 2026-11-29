@@ -79,6 +79,12 @@ test("an open or close in flight is shared with another copy of the module, as a
   await opening;
   await other.closeRuntime(ctx);
   assert.equal(await hasRuntime(ctx), false);
+  // A close from the other copy while this one is still opening: the opener gets a fresh runtime, not the closed one.
+  const reopening = getRuntime(ctx);
+  const [reopened] = await Promise.all([reopening, other.closeRuntime(ctx)]);
+  await assert.doesNotReject(reopened.harness.snapshot(TestState, BACKGROUND_CONTEXT));
+  await closeRuntime(ctx);
+  assert.equal(await other.hasRuntime(ctx), false);
 });
 
 /** One orchestrator instance on a fake Pi: `setModel` fails for models named in `failing`, and throws with `throwOnSwitch`. */
@@ -178,6 +184,30 @@ test("a phase without a role runs on the session's model, and a failed restore i
     await h.run("on");
     await h.run("off");
     assert.equal(h.state.model.id, "own", "the session's model survives a failed restore");
+  } finally { await h.run("planner off"); await h.close(); }
+});
+
+test("a reload revokes approval and the executor model with it", async () => {
+  const h = await orchestratorHarness();
+  try {
+    await h.run("executor b/run");
+    await h.plan();
+    await h.run("approve");
+    assert.equal(h.state.model.id, "run");
+    await h.start();
+    await h.blocked();
+    assert.equal(h.state.model.id, "own", "planning again runs on the session's model, not the executor");
+  } finally { await h.run("off"); await h.run("executor off"); await h.close(); }
+});
+
+test("a role switch that fails keeps no restore target, so a model the user picks stays", async () => {
+  const h = await orchestratorHarness();
+  try {
+    await h.run("planner x/missing");
+    await h.run("on");
+    h.state.model = { provider: "b", id: "run" };
+    await h.run("off");
+    assert.equal(h.state.model.id, "run");
   } finally { await h.run("planner off"); await h.close(); }
 });
 
