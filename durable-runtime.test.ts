@@ -303,3 +303,27 @@ test("the state is saved even when the model switch throws", async () => {
     assert.equal(await h.blocked(), true, "the plan was saved, so plan mode survives the reload");
   } finally { h.state.failing.clear(); await h.run("off"); await h.run("planner off"); await h.close(); }
 });
+
+test("direct teamwork_workflow and swarm calls during an approved plan are cancelled when approval ends", async () => {
+  const h = await orchestratorHarness();
+  const twKey = Symbol.for("pi-teamwork.host"), swKey = Symbol.for("pi-swarm.host");
+  const host = globalThis as Record<symbol, unknown>;
+  const cancelledTw: string[][] = [], cancelledSw: string[][] = [];
+  try {
+    host[twKey] = { version: 1, cancel: async (_ctx: unknown, ids: readonly string[]) => { cancelledTw.push([...ids]); } };
+    host[swKey] = { version: 1, cancel: async (_ctx: unknown, ids: readonly string[]) => { cancelledSw.push([...ids]); } };
+    await h.plan();
+    await h.run("approve");
+    h.handlers.tool_execution_update({ type: "tool_execution_update", toolCallId: "c1", toolName: "teamwork_workflow", args: {}, partialResult: { details: { id: "direct-w1" } } }, h.ctx);
+    await h.handlers.tool_result({ type: "tool_result", toolCallId: "c1", toolName: "teamwork_workflow", input: {}, content: [], details: {}, isError: true }, h.ctx);
+    await h.handlers.tool_result({ type: "tool_result", toolCallId: "c2", toolName: "swarm", input: { action: "add" }, content: [], details: { id: "direct-wk1" }, isError: false }, h.ctx);
+    await h.handlers.tool_result({ type: "tool_result", toolCallId: "c3", toolName: "swarm", input: { action: "add" }, content: [], details: { id: "direct-wk2" }, isError: false }, h.ctx);
+    await h.handlers.tool_result({ type: "tool_result", toolCallId: "c4", toolName: "swarm", input: { action: "stop" }, content: [], details: { worker: "direct-wk2" }, isError: false }, h.ctx);
+    // A direct swarm add that started while approved and finished after /orchestrator off is cancelled immediately.
+    h.handlers.tool_execution_start({ type: "tool_execution_start", toolCallId: "c5", toolName: "swarm", args: { action: "add" } }, h.ctx);
+    await h.run("off");
+    await h.handlers.tool_result({ type: "tool_result", toolCallId: "c5", toolName: "swarm", input: { action: "add" }, content: [], details: { id: "racing-wk" }, isError: false }, h.ctx);
+    assert.deepEqual(cancelledTw, [["direct-w1"]]);
+    assert.deepEqual(cancelledSw, [["direct-wk1"], ["racing-wk"]]);
+  } finally { delete host[twKey]; delete host[swKey]; await h.close(); }
+});

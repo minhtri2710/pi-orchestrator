@@ -85,7 +85,6 @@ export async function getDurableRuntime(ctx: ExtensionContext, namespace: string
   // A close that began while this open ran is a shutdown: its closer takes this runtime, so it is not reopened.
   const closingAgain = closing.get(path);
   if (closingAgain) { await closingAgain; throw new Error("Durable runtime closed while opening"); }
-  if (!cached) return getDurableRuntime(ctx, namespace, extensions, options);
   if (cached.sessionId !== sessionId) throw new Error("Durable session identity mismatch");
   // An install publishes a new registry, which wakes every call parked at a gate, so only a missing extension is
   // installed. One already there by name stays, also the copy an instance before /reload installed: the guards and the
