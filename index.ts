@@ -6,8 +6,12 @@ import { defineDoc } from "@earendil-works/pi-durable";
 import { advancePlan, approvePlan, availableDispatchTools, parseRole, restoreTools, roleFor, validatePlanSteps, type Plan, type Role, type Roles } from "./orchestrator-utils.ts";
 import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime, type DurableRuntime } from "./durable-runtime.ts";
 
-const PLAN_TOOLS = ["read", "grep", "find", "ls", "orchestrator_plan"];
-const EXECUTION_TOOLS = ["read", "grep", "find", "ls", "bash", "edit", "write", "orchestrator_plan", "orchestrator_review", "orchestrator_dispatch", "teamwork_workflow", "swarm"];
+const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_dispatch"];
+/** Tools that change nothing, by name: Pi's own and the search, web and recall tools of common extensions. */
+// shortcut: other extensions' read-only tools are listed here while they do not set `readOnlyHint` yet; drop a name once its extension sets it.
+const READ_ONLY = new Set(["read", "grep", "find", "ls", "ffgrep", "fffind", "websearch", "codesearch", "web_fetch", "get_fetch_content", "context7", "deepwiki", "vcc_recall", "ask_user_question", "orchestrator_plan"]);
+/** Whether plan mode may run `name`: a listed tool, or one its author annotated as read-only. */
+const readOnly = (name: string) => READ_ONLY.has(name) || piRef.getAllTools().find((tool) => tool.name === name)?.annotations?.readOnlyHint === true;
 const PlanSchema = Type.Object({
   goal: Type.String({ minLength: 1, maxLength: 4000 }),
   steps: Type.Array(Type.Object({ id: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 4000 }), files: Type.Optional(Type.Array(Type.String(), { maxItems: 100 })), verify: Type.Optional(Type.Array(Type.String(), { maxItems: 20 })), replanIf: Type.Optional(Type.Array(Type.String(), { maxItems: 20 })) }), { minItems: 1, maxItems: 30 }),
@@ -32,14 +36,12 @@ let generation = 0;
 type TeamworkHost = { version: 1; cancel(ctx: ExtensionContext, ids: readonly string[]): Promise<void> };
 const teamwork = () => { const host = (globalThis as Record<symbol, TeamworkHost | undefined>)[Symbol.for("pi-teamwork.host")]; return host?.version === 1 ? host : undefined; };
 function planText(value: Plan) { return [`Plan ${value.id}: ${value.goal}`, ...value.steps.map((step, i) => `${i + 1}. [${step.status}] ${step.task}${step.files?.length ? ` (files: ${step.files.join(", ")})` : ""}${step.verify?.length ? ` Verify: ${step.verify.join("; ")}` : ""}${step.replanIf?.length ? ` Replan if: ${step.replanIf.join("; ")}` : ""}`)].join("\n"); }
-function setMode(tools: string[]) {
-  const available = new Set(piRef.getAllTools().map((tool) => tool.name));
-  const ownTools = new Set(["orchestrator_plan", "orchestrator_review", "orchestrator_dispatch"]);
-  piRef.setActiveTools(tools.filter((name) => available.has(name) && (baselineTools.includes(name) || ownTools.has(name))));
-}
+/** Plan mode keeps the session's read-only tools; an approved plan gets every tool the session had, plus the orchestrator's own. */
 function reconcileMode() {
   if (!enabled) { executionApproved = false; piRef.setActiveTools(originalTools); return; }
-  setMode(executionApproved ? EXECUTION_TOOLS : PLAN_TOOLS);
+  const available = new Set(piRef.getAllTools().map((tool) => tool.name));
+  const wanted = executionApproved ? [...baselineTools, ...OWN_TOOLS] : [...baselineTools.filter(readOnly), "orchestrator_plan"];
+  piRef.setActiveTools([...new Set(wanted)].filter((name) => available.has(name)));
 }
 async function loadState(ctx: ExtensionContext, recoverOnly: boolean, gen: number) {
   if (recoverOnly && !(await hasDurableRuntime(ctx, "pi-orchestrator"))) {
@@ -147,7 +149,7 @@ export default function (pi: ExtensionAPI) {
   piRef = pi;
   const setEnabled = async (value: boolean, ctx: ExtensionContext) => { enabled = value; executionApproved = false; reconcileMode(); await settle(ctx); };
   pi.on("tool_call", async (event, ctx) => {
-    if (PLAN_TOOLS.includes(event.toolName)) return;
+    if (readOnly(event.toolName)) return;
     // Fails closed: until the state has loaded, plan mode may be on.
     try { await ensureInitialized(ctx, true); }
     catch (error) { return { block: true, reason: `Orchestrator state did not load (${error instanceof Error ? error.message : String(error)}); only read-only tools run until it does.` }; }

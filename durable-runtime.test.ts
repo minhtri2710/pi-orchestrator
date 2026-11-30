@@ -93,10 +93,10 @@ async function orchestratorHarness() {
   const commands: Record<string, any> = {}, tools: Record<string, any> = {}, handlers: Record<string, Function> = {};
   const models: Record<string, any> = { "s/own": { provider: "s", id: "own" }, "a/plan": { provider: "a", id: "plan" }, "b/run": { provider: "b", id: "run" } };
   const state = { model: models["s/own"], notes: [] as string[], failing: new Set<string>(), throwOnSwitch: false, confirm: async () => true, executeTool: async (..._args: any[]): Promise<any> => ({ result: { content: [], details: {} }, isError: false }) };
-  let active = ["read", "bash", "edit"];
+  let active = ["read", "bash", "edit", "ffgrep", "docs_lookup"];
   const pi = {
     on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
-    getAllTools: () => ["read", "bash", "edit", "orchestrator_plan", "orchestrator_review", "orchestrator_dispatch", "teamwork_workflow"].map((name) => ({ name })),
+    getAllTools: () => ["read", "bash", "edit", "ffgrep", "docs_lookup", "orchestrator_plan", "orchestrator_review", "orchestrator_dispatch", "teamwork_workflow"].map((name) => ({ name, ...(name === "docs_lookup" ? { annotations: { readOnlyHint: true } } : {}) })),
     getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: () => {},
     setModel: async (next: any) => { if (state.throwOnSwitch) throw new Error("switch broke"); if (state.failing.has(`${next.provider}/${next.id}`)) return false; state.model = next; return true; },
     getThinkingLevel: () => "medium", setThinkingLevel: () => {},
@@ -115,7 +115,7 @@ async function orchestratorHarness() {
   const start = async (c = ctx) => { handlers.session_start({}, c); };
   const close = async () => { await handlers.session_shutdown({ reason: "quit" }, ctx); };
   await start();
-  return { state, ctx, make, run, plan, review, blocked, start, close, tools, handlers };
+  return { state, ctx, make, run, plan, review, blocked, start, close, tools, handlers, active: () => active };
 }
 
 test("write tools stay blocked while the state is loading or failed to load", async () => {
@@ -242,6 +242,20 @@ test("teamwork workflows a plan dispatched are cancelled when it loses approval,
     await h.run("off");
     assert.match(h.state.notes.at(-2)!, /could not cancel teamwork workflows w1/);
   } finally { delete host[key]; await h.close(); }
+});
+
+test("plan mode keeps the session's read-only tools, whatever their names; approval brings back every tool it had", async () => {
+  const h = await orchestratorHarness();
+  try {
+    await h.plan();
+    assert.deepEqual([...h.active()].sort(), ["docs_lookup", "ffgrep", "orchestrator_plan", "read"]);
+    for (const toolName of ["ffgrep", "docs_lookup"]) assert.equal(await h.handlers.tool_call({ toolName }, h.ctx), undefined, toolName);
+    assert.equal(await h.blocked(), true);
+    await h.run("approve");
+    assert.deepEqual([...h.active()].sort(), ["bash", "docs_lookup", "edit", "ffgrep", "orchestrator_dispatch", "orchestrator_plan", "orchestrator_review", "read"]);
+    await h.run("off");
+    assert.deepEqual(h.active(), ["read", "bash", "edit", "ffgrep", "docs_lookup"]);
+  } finally { await h.run("off"); await h.close(); }
 });
 
 test("a lock left by a Pi that exited is reclaimed", async () => {
