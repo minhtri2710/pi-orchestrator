@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc } from "@earendil-works/pi-durable";
 import { advancePlan, approvePlan, availableDispatchTools, parseRole, restoreTools, roleFor, validatePlanSteps, type Plan, type Role, type Roles } from "./orchestrator-utils.ts";
-import { closeRuntime, getRuntime, hasRuntime, type DurableRuntime } from "./durable-runtime.ts";
+import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime, type DurableRuntime } from "./durable-runtime.ts";
 
 const PLAN_TOOLS = ["read", "grep", "find", "ls", "orchestrator_plan"];
 const EXECUTION_TOOLS = ["read", "grep", "find", "ls", "bash", "edit", "write", "orchestrator_plan", "orchestrator_review", "orchestrator_dispatch", "teamwork_workflow", "swarm"];
@@ -42,7 +42,7 @@ function reconcileMode() {
   setMode(executionApproved ? EXECUTION_TOOLS : PLAN_TOOLS);
 }
 async function loadState(ctx: ExtensionContext, recoverOnly: boolean, gen: number) {
-  if (recoverOnly && !(await hasRuntime(ctx))) {
+  if (recoverOnly && !(await hasDurableRuntime(ctx, "pi-orchestrator"))) {
     if (gen !== generation) return;
     originalTools = piRef.getActiveTools();
     baselineTools = [...originalTools];
@@ -52,7 +52,7 @@ async function loadState(ctx: ExtensionContext, recoverOnly: boolean, gen: numbe
     initialized = true;
     return;
   }
-  const next = await getRuntime(ctx);
+  const next = await getDurableRuntime(ctx, "pi-orchestrator");
   const saved = await next.harness.snapshot(OrchestratorState, BACKGROUND_CONTEXT);
   if (gen !== generation) return;
   runtime = next;
@@ -235,5 +235,5 @@ export default function (pi: ExtensionAPI) {
     if (enabled && (plan?.phase === "execute" || plan?.phase === "review") && executionApproved) ctx.ui.setStatus("pi-orchestrator", "approved plan · use orchestrator_review with verification evidence");
     else ctx.ui.setStatus("pi-orchestrator", undefined);
   });
-  pi.on("session_shutdown", async (event: any, ctx) => { if (event.reason !== "reload") { generation++; await closeRuntime(ctx); runtime = undefined; initialized = false; initializing = undefined; } });
+  pi.on("session_shutdown", async (event, ctx) => { if (event.reason !== "reload") { generation++; await closeDurableRuntime(ctx, "pi-orchestrator"); runtime = undefined; initialized = false; initializing = undefined; } });
 }

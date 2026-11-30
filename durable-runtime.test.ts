@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc } from "@earendil-works/pi-durable";
-import { closeRuntime, getRuntime, hasRuntime } from "./durable-runtime.ts";
+import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "./durable-runtime.ts";
 
 const TestState = defineDoc<{ value: number }>({ kind: "orchestrator.runtime-test", version: 1, scope: "session", initial: () => ({ value: 0 }), checkpointWhen: () => false });
 
@@ -16,14 +16,14 @@ function context(sessionId: string) {
 
 test("no-session runtime uses memory storage and shares concurrent opens", async () => {
   const ctx = context(`memory-${crypto.randomUUID()}`);
-  assert.equal(await hasRuntime(ctx), false);
-  const [first, second] = await Promise.all([getRuntime(ctx), getRuntime(ctx)]);
+  assert.equal(await hasDurableRuntime(ctx, "pi-orchestrator"), false);
+  const [first, second] = await Promise.all([getDurableRuntime(ctx, "pi-orchestrator"), getDurableRuntime(ctx, "pi-orchestrator")]);
   assert.equal(first.harness, second.harness);
-  assert.equal(await hasRuntime(ctx), true);
+  assert.equal(await hasDurableRuntime(ctx, "pi-orchestrator"), true);
   await first.harness.commit(async (tx) => { (await tx.doc(TestState)).value = 7; }, BACKGROUND_CONTEXT);
   assert.equal((await second.harness.snapshot(TestState, BACKGROUND_CONTEXT))?.value, 7);
-  await closeRuntime(ctx);
-  assert.equal(await hasRuntime(ctx), false);
+  await closeDurableRuntime(ctx, "pi-orchestrator");
+  assert.equal(await hasDurableRuntime(ctx, "pi-orchestrator"), false);
 });
 
 test("the session runs on the planner while planning, the executor once approved, and its own model when the mode ends", async () => {
@@ -66,7 +66,7 @@ test("the session runs on the planner while planning, the executor once approved
     assert.match(notes.at(-2)!, /x\/missing is not available/);
     await commands.orchestrator.handler("off", ctx);
   } finally {
-    await closeRuntime(ctx);
+    await closeDurableRuntime(ctx, "pi-orchestrator");
   }
 });
 
@@ -74,17 +74,17 @@ test("an open or close in flight is shared with another copy of the module, as a
   const copy = "./durable-runtime.ts?copy";
   const other: typeof import("./durable-runtime.ts") = await import(copy);
   const ctx = context(`memory-${crypto.randomUUID()}`);
-  const opening = getRuntime(ctx);
-  assert.equal(await other.hasRuntime(ctx), true);
+  const opening = getDurableRuntime(ctx, "pi-orchestrator");
+  assert.equal(await other.hasDurableRuntime(ctx, "pi-orchestrator"), true);
   await opening;
-  await other.closeRuntime(ctx);
-  assert.equal(await hasRuntime(ctx), false);
-  // A close from the other copy while this one is still opening: the opener gets a fresh runtime, not the closed one.
-  const reopening = getRuntime(ctx);
-  const [reopened] = await Promise.all([reopening, other.closeRuntime(ctx)]);
-  await assert.doesNotReject(reopened.harness.snapshot(TestState, BACKGROUND_CONTEXT));
-  await closeRuntime(ctx);
-  assert.equal(await other.hasRuntime(ctx), false);
+  await other.closeDurableRuntime(ctx, "pi-orchestrator");
+  assert.equal(await hasDurableRuntime(ctx, "pi-orchestrator"), false);
+  // A close from the other copy while this one is still opening wins: the opener is refused, never handed a closed one.
+  const reopening = getDurableRuntime(ctx, "pi-orchestrator");
+  await other.closeDurableRuntime(ctx, "pi-orchestrator");
+  await assert.rejects(reopening, /closed while opening/);
+  assert.equal(await hasDurableRuntime(ctx, "pi-orchestrator"), false);
+  assert.equal(await other.hasDurableRuntime(ctx, "pi-orchestrator"), false);
 });
 
 /** One orchestrator instance on a fake Pi: `setModel` fails for models named in `failing`, and throws with `throwOnSwitch`. */
@@ -242,6 +242,24 @@ test("teamwork workflows a plan dispatched are cancelled when it loses approval,
     await h.run("off");
     assert.match(h.state.notes.at(-2)!, /could not cancel teamwork workflows w1/);
   } finally { delete host[key]; await h.close(); }
+});
+
+test("a lock left by a Pi that exited is reclaimed", async () => {
+  const { mkdtemp, readdir, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { spawnSync } = await import("node:child_process");
+  const dir = await mkdtemp(join(tmpdir(), "pi-orchestrator-lock-"));
+  const ctx = { ...context("disk"), sessionManager: { getSessionId: () => "disk", getSessionDir: () => dir } };
+  try {
+    await getDurableRuntime(ctx, "pi-orchestrator");
+    await closeDurableRuntime(ctx, "pi-orchestrator");
+    const sqlite = (await readdir(dir)).find((name) => name.endsWith(".sqlite"))!;
+    await writeFile(join(dir, `${sqlite}.lock`), String(spawnSync(process.execPath, ["-e", ""]).pid!));
+    await getDurableRuntime(ctx, "pi-orchestrator");
+    await closeDurableRuntime(ctx, "pi-orchestrator");
+    assert.deepEqual((await readdir(dir)).filter((name) => name.includes(".lock")), []);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test("the state is saved even when the model switch throws", async () => {
