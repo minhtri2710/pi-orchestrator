@@ -32,9 +32,14 @@ let roles: Roles = {};
 let originalModel: Role | null = null;
 /** Bumped by each session start and shutdown; a load begun under an older one drops its result. */
 let generation = 0;
-/** pi-teamwork, when installed: its cancel contract on globalThis (see that package's index.ts). */
-type TeamworkHost = { version: 1; cancel(ctx: ExtensionContext, ids: readonly string[]): Promise<void> };
-const teamwork = () => { const host = (globalThis as Record<symbol, TeamworkHost | undefined>)[Symbol.for("pi-teamwork.host")]; return host?.version === 1 ? host : undefined; };
+/** What a plan dispatched, by the field of the plan that records it: the package that runs it, on globalThis when installed (see each package's index.ts). */
+const DISPATCHED = {
+  dispatched: { host: "pi-teamwork", what: "teamwork workflows", stop: "/teamwork cancel" },
+  workers: { host: "pi-swarm", what: "swarm workers", stop: "the swarm tool's stop action" },
+} as const;
+type Dispatched = keyof typeof DISPATCHED;
+/** The cancel contract teamwork and swarm publish under `<package>.host`; dispatch-contract.test.ts links theirs to this. */
+export type DispatchHost = { version: 1; cancel(ctx: ExtensionContext, ids: readonly string[]): Promise<void> };
 function planText(value: Plan) { return [`Plan ${value.id}: ${value.goal}`, ...value.steps.map((step, i) => `${i + 1}. [${step.status}] ${step.task}${step.files?.length ? ` (files: ${step.files.join(", ")})` : ""}${step.verify?.length ? ` Verify: ${step.verify.join("; ")}` : ""}${step.replanIf?.length ? ` Replan if: ${step.replanIf.join("; ")}` : ""}`)].join("\n"); }
 /** Plan mode keeps the session's read-only tools; an approved plan gets every tool the session had, plus the orchestrator's own. */
 function reconcileMode() {
@@ -72,7 +77,7 @@ async function loadState(ctx: ExtensionContext, recoverOnly: boolean, gen: numbe
   const held = originalModel;
   try { await applyRole(ctx); } catch (error) { ctx.ui.notify(`Orchestrator could not switch models: ${error instanceof Error ? error.message : String(error)}`, "warning"); }
   // Nor do the workers it dispatched. In the background: an abort waits for a worker's running tool, which would hold up the caller's tool call.
-  if (plan?.dispatched?.length || originalModel !== held) void stopDispatched(ctx).then(() => gen === generation ? saveState() : undefined).catch((error) => ctx.ui.setStatus("pi-orchestrator", error instanceof Error ? error.message : String(error)));
+  if (plan?.dispatched?.length || plan?.workers?.length || originalModel !== held) void stopDispatched(ctx).then(() => gen === generation ? saveState() : undefined).catch((error) => ctx.ui.setStatus("pi-orchestrator", error instanceof Error ? error.message : String(error)));
 }
 async function ensureInitialized(ctx: ExtensionContext, recoverOnly = false) {
   // Loops: the awaited load may have been recover-only, opening no runtime, or made stale by a new session.
@@ -115,28 +120,32 @@ async function applyRole(ctx: ExtensionContext) {
   // Forgotten only once restored, so a failed restore is retried by the next switch.
   if (!enabled) originalModel = null;
 }
-/** Cancels teamwork workflows; one that cannot be cancelled is named to the user, who then has to stop it. */
-async function cancelDispatched(ctx: ExtensionContext, ids: readonly string[]) {
+/** Cancels teamwork workflows or stops swarm workers; ones that cannot be are named to the user, who then has to stop them. */
+async function cancelDispatched(ctx: ExtensionContext, field: Dispatched, ids: readonly string[]) {
+  const { host: name, what, stop } = DISPATCHED[field];
   try {
-    const host = teamwork();
-    if (!host) throw new Error("pi-teamwork is not loaded");
+    const host = (globalThis as Record<symbol, DispatchHost | undefined>)[Symbol.for(`${name}.host`)];
+    if (host?.version !== 1) throw new Error(`${name} is not loaded`);
     await host.cancel(ctx, ids);
     return true;
   } catch (error) {
-    ctx.ui.notify(`Orchestrator could not cancel teamwork workflows ${ids.join(", ")} (${error instanceof Error ? error.message : String(error)}); they may still be running. Stop them with /teamwork cancel.`, "warning");
+    ctx.ui.notify(`Orchestrator could not cancel ${what} ${ids.join(", ")} (${error instanceof Error ? error.message : String(error)}); they may still be running. Stop them with ${stop}.`, "warning");
     return false;
   }
 }
-/** Stops the workflows the current plan dispatched; ids that fail to cancel stay recorded and are retried. */
+/** Stops what the current plan dispatched; ids that fail to cancel stay recorded and are retried. */
 async function stopDispatched(ctx: ExtensionContext) {
-  const owner = plan, ids = owner?.dispatched ?? [];
-  if (ids.length && (await cancelDispatched(ctx, ids))) owner!.dispatched = owner!.dispatched!.filter((id) => !ids.includes(id));
+  const owner = plan;
+  for (const field of Object.keys(DISPATCHED) as Dispatched[]) {
+    const ids = owner?.[field] ?? [];
+    if (ids.length && (await cancelDispatched(ctx, field, ids))) owner![field] = owner![field]!.filter((id) => !ids.includes(id));
+  }
 }
-/** Records a workflow a dispatch started; one starting after its plan lost approval is cancelled at once. */
-async function recordDispatched(ctx: ExtensionContext, owner: Plan, id: string) {
-  if (owner.dispatched?.includes(id)) return;
-  if (plan !== owner || !enabled || !executionApproved) { await cancelDispatched(ctx, [id]); return; }
-  owner.dispatched = [...(owner.dispatched ?? []), id];
+/** Records a workflow or worker a dispatch started; one starting after its plan lost approval is cancelled at once. */
+async function recordDispatched(ctx: ExtensionContext, owner: Plan, id: string, field: Dispatched = "dispatched") {
+  if (owner[field]?.includes(id)) return;
+  if (plan !== owner || !enabled || !executionApproved) { await cancelDispatched(ctx, field, [id]); return; }
+  owner[field] = [...(owner[field] ?? []), id];
   await saveState();
 }
 /** Workers run only while a plan is approved for execution; the state is saved even when a model switch throws. */
@@ -161,8 +170,8 @@ export default function (pi: ExtensionAPI) {
       validatePlanSteps(params.steps);
       await ensureInitialized(ctx);
       if (!enabled) { originalTools = pi.getActiveTools(); baselineTools = [...originalTools]; }
-      const value: Plan = { id: `plan-${Date.now().toString(36)}`, goal: params.goal, steps: params.steps.map((step) => ({ ...step, status: "pending" })), approved: false, phase: "plan", createdAt: new Date().toISOString(), ...(plan?.dispatched?.length ? { dispatched: plan.dispatched } : {}) };
-      // Carries the replaced plan's workflows over, so settling cancels them.
+      const value: Plan = { id: `plan-${Date.now().toString(36)}`, goal: params.goal, steps: params.steps.map((step) => ({ ...step, status: "pending" })), approved: false, phase: "plan", createdAt: new Date().toISOString(), ...(plan?.dispatched?.length ? { dispatched: plan.dispatched } : {}), ...(plan?.workers?.length ? { workers: plan.workers } : {}) };
+      // Carries the replaced plan's workflows and workers over, so settling stops them.
       plan = value; enabled = true; executionApproved = false; reconcileMode(); await settle(ctx);
       return { content: [{ type: "text", text: `${planText(value)}\n\nAwaiting explicit user approval via /orchestrator approve. No write tools are enabled.` }], details: value };
     },
@@ -192,6 +201,9 @@ export default function (pi: ExtensionAPI) {
       // A teamwork update carries its workflow from the start; the result only once it has ended.
       const track = (partial: { details?: unknown }) => { const id = (partial.details as { id?: unknown } | undefined)?.id; if (typeof id === "string") void recordDispatched(ctx, owner, id).catch((error) => ctx.ui.notify(`Orchestrator could not record teamwork workflow ${id}: ${error instanceof Error ? error.message : String(error)}`, "warning")); };
       const outcome = await ctx.executeTool(params.tool, params.arguments, { signal, onUpdate: params.tool === "teamwork_workflow" ? track : undefined });
+      // A swarm worker stays after its answer, so it is recorded until the plan ends or loses approval.
+      const worker = params.tool === "swarm" && !outcome.isError && (params.arguments as { action?: unknown }).action === "add" ? (outcome.result.details as { id?: unknown } | undefined)?.id : undefined;
+      if (typeof worker === "string") await recordDispatched(ctx, owner, worker, "workers");
       const ended = (outcome.result.details as { workflowId?: unknown } | undefined)?.workflowId;
       if (!outcome.isError && owner.dispatched?.includes(ended as string)) { owner.dispatched = owner.dispatched.filter((id) => id !== ended); if (plan === owner) await saveState(); }
       return { content: outcome.result.content, details: outcome.result.details, isError: outcome.isError };

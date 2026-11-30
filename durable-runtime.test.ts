@@ -104,7 +104,7 @@ async function orchestratorHarness() {
   orchestrator(pi as any);
   const make = (sessionId = `memory-${crypto.randomUUID()}`, dir = "") => ({ cwd: process.cwd(), hasUI: true, get model() { return state.model; },
     sessionManager: { getSessionId: () => sessionId, getSessionDir: () => dir },
-    get tools() { return [{ name: "teamwork_workflow" }]; }, executeTool: (...args: any[]) => state.executeTool(...args),
+    get tools() { return [{ name: "teamwork_workflow" }, { name: "swarm" }]; }, executeTool: (...args: any[]) => state.executeTool(...args),
     modelRegistry: { getAll: () => [], getProvider: () => undefined, find: (provider: string, id: string) => models[`${provider}/${id}`] },
     ui: { notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: () => {} } }) as any;
   const ctx = make();
@@ -256,6 +256,22 @@ test("plan mode keeps the session's read-only tools, whatever their names; appro
     await h.run("off");
     assert.deepEqual(h.active(), ["read", "bash", "edit", "ffgrep", "docs_lookup"]);
   } finally { await h.run("off"); await h.close(); }
+});
+
+test("swarm workers a plan dispatched are stopped when it loses approval", async () => {
+  const h = await orchestratorHarness();
+  const key = Symbol.for("pi-swarm.host"), host = globalThis as Record<symbol, unknown>;
+  const stopped: string[][] = [];
+  try {
+    host[key] = { version: 1, cancel: async (_ctx: unknown, ids: readonly string[]) => { stopped.push([...ids]); } };
+    h.state.executeTool = async () => ({ result: { content: [], details: { id: "wk1" } }, isError: false });
+    await h.plan();
+    await h.run("approve");
+    await h.tools.orchestrator_dispatch.execute("t", { tool: "swarm", arguments: { action: "status" } }, undefined, undefined, h.ctx);
+    await h.tools.orchestrator_dispatch.execute("t", { tool: "swarm", arguments: { action: "add", name: "w", brief: "b" } }, undefined, undefined, h.ctx);
+    await h.run("off");
+    assert.deepEqual(stopped, [["wk1"]]);
+  } finally { delete host[key]; await h.close(); }
 });
 
 test("a lock left by a Pi that exited is reclaimed", async () => {
