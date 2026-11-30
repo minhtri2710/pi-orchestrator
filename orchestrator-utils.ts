@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+
 export type Step = { id: string; task: string; files?: string[]; verify?: string[]; replanIf?: string[]; status: "pending" | "running" | "done" | "blocked" };
 export type Plan = { id: string; goal: string; steps: Step[]; approved: boolean; phase: "plan" | "execute" | "review" | "complete"; createdAt: string; dispatched?: string[]; workers?: string[] };
 export function availableDispatchTools(names: string[]): string[] {
@@ -53,6 +57,71 @@ export function parseRole(args: string): Role | null {
   if (!model || !/^[^/\s]+\/\S+$/.test(model) || rest.length || (thinking !== undefined && !LEVELS.includes(thinking))) throw new Error(`Use provider/id [${LEVELS.join("|")}], or off`);
   return thinking ? { model, thinking } : { model };
 }
+export const CONFIG_FILE = "pi-orchestrator.json";
+/** `autoApprove` starts execution as soon as a plan is recorded; the roles pick each phase's model. */
+export type Config = Roles & { autoApprove: boolean };
+
+function roleOf(value: unknown, field: string, file: string): Role | undefined {
+  if (value === undefined) return undefined;
+  const raw = value as { model?: unknown; thinking?: unknown } | null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || typeof raw.model !== "string" || !/^[^/\s]+\/\S+$/.test(raw.model) || (raw.thinking !== undefined && (typeof raw.thinking !== "string" || !LEVELS.includes(raw.thinking)))) throw new Error(`${field} in ${file} must be { "model": "provider/id", "thinking"?: ${LEVELS.join("|")} }`);
+  return raw.thinking === undefined ? { model: raw.model } : { model: raw.model, thinking: raw.thinking as string };
+}
+
+/** `<agent dir>/pi-orchestrator.json`; a missing file auto-approves with no roles. */
+export function readConfig(file: string): Config {
+  let text: string;
+  try { text = readFileSync(file, "utf8"); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { autoApprove: true };
+    throw error;
+  }
+  const parsed: unknown = JSON.parse(text);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file} must be a JSON object`);
+  const raw = parsed as { autoApprove?: unknown; planner?: unknown; executor?: unknown };
+  if (raw.autoApprove !== undefined && typeof raw.autoApprove !== "boolean") throw new Error(`autoApprove in ${file} must be true or false`);
+  const planner = roleOf(raw.planner, "planner", file), executor = roleOf(raw.executor, "executor", file);
+  return { autoApprove: raw.autoApprove ?? true, ...(planner ? { planner } : {}), ...(executor ? { executor } : {}) };
+}
+
+/** Written beside the file and renamed over it, so a crash or a second Pi never leaves half a file. */
+export function writeConfig(file: string, config: Config) {
+  mkdirSync(dirname(file), { recursive: true });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+    renameSync(temporary, file);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+/** /orchestrator models rows: each role's model and thinking level, and auto-approval. */
+export const MODEL_ROWS = ["planner", "planner.thinking", "executor", "executor.thinking", "auto"] as const;
+export type ModelRow = (typeof MODEL_ROWS)[number];
+export const THINKING_VALUES = ["default", ...LEVELS];
+export function rowValue(config: Config, row: ModelRow): string {
+  if (row === "auto") return config.autoApprove ? "on" : "off";
+  const [role, field] = row.split(".") as ["planner" | "executor", string | undefined];
+  const current = config[role];
+  if (!field) return current?.model ?? "off";
+  return current ? current.thinking ?? "default" : "-";
+}
+/** The config after one row is set; a thinking level needs its role's model, and keeps when the model changes. */
+export function applyRow(config: Config, row: ModelRow, value: string): Config {
+  if (row === "auto") return { ...config, autoApprove: value === "on" };
+  const [role, field] = row.split(".") as ["planner" | "executor", string | undefined];
+  const current = config[role], next: Config = { ...config };
+  if (!field) {
+    if (value === "off") delete next[role];
+    else next[role] = parseRole(current?.thinking ? `${value} ${current.thinking}` : value)!;
+    return next;
+  }
+  if (!current) return config;
+  next[role] = value === "default" ? { model: current.model } : parseRole(`${current.model} ${value}`)!;
+  return next;
+}
+
 /** The role a plan phase runs in: planning before approval, executing after it; none when the mode is off. */
 export function roleFor(enabled: boolean, approved: boolean, roles: Roles): Role | undefined {
   return enabled ? (approved ? roles.executor : roles.planner) : undefined;

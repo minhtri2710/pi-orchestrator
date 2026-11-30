@@ -3,6 +3,16 @@ import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc } from "@earendil-works/pi-durable";
 import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "./durable-runtime.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { writeConfig, type Config } from "./orchestrator-utils.ts";
+
+// Tests never read the real agent directory; each harness starts from its own config, approval gate on unless a test turns auto on.
+const AGENT_DIR = mkdtempSync(join(tmpdir(), "orchestrator-agent-"));
+process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
+process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
+const setConfig = (config: Config = { autoApprove: false }) => writeConfig(join(AGENT_DIR, "pi-orchestrator.json"), config);
 
 const TestState = defineDoc<{ value: number }>({ kind: "orchestrator.runtime-test", version: 1, scope: "session", initial: () => ({ value: 0 }), checkpointWhen: () => false });
 
@@ -27,6 +37,7 @@ test("no-session runtime uses memory storage and shares concurrent opens", async
 });
 
 test("the session runs on the planner while planning, the executor once approved, and its own model when the mode ends", async () => {
+  setConfig();
   const { default: orchestrator } = await import("./index.ts");
   const commands: Record<string, any> = {}, tools: Record<string, any> = {}, handlers: Record<string, Function> = {};
   const models: Record<string, any> = { "s/own": { provider: "s", id: "own" }, "a/plan": { provider: "a", id: "plan" }, "b/run": { provider: "b", id: "run" } };
@@ -88,16 +99,17 @@ test("an open or close in flight is shared with another copy of the module, as a
 });
 
 /** One orchestrator instance on a fake Pi: `setModel` fails for models named in `failing`, and throws with `throwOnSwitch`. */
-async function orchestratorHarness() {
+async function orchestratorHarness(config?: Config) {
+  setConfig(config);
   const { default: orchestrator } = await import("./index.ts");
   const commands: Record<string, any> = {}, tools: Record<string, any> = {}, handlers: Record<string, Function> = {};
   const models: Record<string, any> = { "s/own": { provider: "s", id: "own" }, "a/plan": { provider: "a", id: "plan" }, "b/run": { provider: "b", id: "run" } };
-  const state = { model: models["s/own"], notes: [] as string[], failing: new Set<string>(), throwOnSwitch: false, confirm: async () => true, executeTool: async (..._args: any[]): Promise<any> => ({ result: { content: [], details: {} }, isError: false }) };
+  const state = { model: models["s/own"], notes: [] as string[], sent: [] as { content: string; deliverAs?: string }[], failing: new Set<string>(), throwOnSwitch: false, confirm: async () => true, executeTool: async (..._args: any[]): Promise<any> => ({ result: { content: [], details: {} }, isError: false }) };
   let active = ["read", "bash", "edit", "ffgrep", "docs_lookup"];
   const pi = {
     on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
     getAllTools: () => ["read", "bash", "edit", "ffgrep", "docs_lookup", "orchestrator_plan", "orchestrator_review", "orchestrator_dispatch", "teamwork_workflow"].map((name) => ({ name, ...(name === "docs_lookup" ? { annotations: { readOnlyHint: true } } : {}) })),
-    getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: () => {},
+    getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: (message: any, options: any) => { state.sent.push({ content: message.content, deliverAs: options?.deliverAs }); },
     setModel: async (next: any) => { if (state.throwOnSwitch) throw new Error("switch broke"); if (state.failing.has(`${next.provider}/${next.id}`)) return false; state.model = next; return true; },
     getThinkingLevel: () => "medium", setThinkingLevel: () => {},
   };
@@ -150,7 +162,7 @@ test("a command that waits for a recovery-only load still opens the durable stat
     await h.start();
     await h.run("planner a/plan");
     assert.match(h.state.notes.at(-1)!, /planner: a\/plan/);
-  } finally { await h.run("planner off"); await h.close(); }
+  } finally { await h.close(); }
 });
 
 test("approval refuses a plan replaced while the confirmation was open", async () => {
@@ -184,7 +196,7 @@ test("a phase without a role runs on the session's model, and a failed restore i
     await h.run("on");
     await h.run("off");
     assert.equal(h.state.model.id, "own", "the session's model survives a failed restore");
-  } finally { await h.run("planner off"); await h.close(); }
+  } finally { await h.close(); }
 });
 
 test("a reload revokes approval and the executor model with it", async () => {
@@ -197,7 +209,7 @@ test("a reload revokes approval and the executor model with it", async () => {
     await h.start();
     await h.blocked();
     assert.equal(h.state.model.id, "own", "planning again runs on the session's model, not the executor");
-  } finally { await h.run("off"); await h.run("executor off"); await h.close(); }
+  } finally { await h.run("off"); await h.close(); }
 });
 
 test("a role switch that fails keeps no restore target, so a model the user picks stays", async () => {
@@ -208,7 +220,7 @@ test("a role switch that fails keeps no restore target, so a model the user pick
     h.state.model = { provider: "b", id: "run" };
     await h.run("off");
     assert.equal(h.state.model.id, "run");
-  } finally { await h.run("planner off"); await h.close(); }
+  } finally { await h.close(); }
 });
 
 test("finish needs execution approved in this runtime", async () => {
@@ -301,7 +313,7 @@ test("the state is saved even when the model switch throws", async () => {
     h.state.throwOnSwitch = false;
     await h.start();
     assert.equal(await h.blocked(), true, "the plan was saved, so plan mode survives the reload");
-  } finally { h.state.failing.clear(); await h.run("off"); await h.run("planner off"); await h.close(); }
+  } finally { await h.run("off"); await h.close(); }
 });
 
 test("direct teamwork_workflow and swarm calls during an approved plan are cancelled when approval ends", async () => {
@@ -326,4 +338,74 @@ test("direct teamwork_workflow and swarm calls during an approved plan are cance
     assert.deepEqual(cancelledTw, [["direct-w1"]]);
     assert.deepEqual(cancelledSw, [["direct-wk1"], ["racing-wk"]]);
   } finally { delete host[twKey]; delete host[swKey]; await h.close(); }
+});
+
+test("auto-approval runs a recorded plan at once on the executor; a replan goes back to the planner and the next plan runs again", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, planner: { model: "a/plan" }, executor: { model: "b/run" } });
+  try {
+    await h.run("on");
+    assert.equal(h.state.model.id, "plan");
+    assert.equal(await h.blocked(), true);
+    const result = await h.plan();
+    assert.match(result.content[0].text, /Auto-approved/);
+    assert.equal(await h.blocked(), false);
+    assert.equal(h.state.model.id, "run");
+    assert.deepEqual([h.state.sent.length, h.state.sent[0].deliverAs], [1, "steer"]);
+    assert.match(h.state.sent[0].content, /Current step: one/);
+    await h.review("replan");
+    assert.equal(h.state.model.id, "plan");
+    assert.equal(await h.blocked(), true);
+    await h.plan();
+    assert.equal(await h.blocked(), false);
+    assert.equal(h.state.model.id, "run");
+    await h.run("auto off");
+    await h.review("replan");
+    await h.plan();
+    assert.equal(await h.blocked(), true, "with auto off a plan waits for /orchestrator approve");
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("roles live in the agent config file; an invalid file turns auto-approval off and is never overwritten", async () => {
+  const { readFile, writeFile } = await import("node:fs/promises");
+  const file = join(AGENT_DIR, "pi-orchestrator.json");
+  const h = await orchestratorHarness({ autoApprove: true });
+  try {
+    await h.run("executor b/run high");
+    assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { autoApprove: true, executor: { model: "b/run", thinking: "high" } });
+    await writeFile(file, "{");
+    await h.run("models");
+    assert.match(h.state.notes.at(-1)!, /invalid[\s\S]*Auto-approve: off/);
+    await h.run("planner a/plan");
+    assert.match(h.state.notes.at(-1)!, /fix .* first/);
+    assert.equal(await readFile(file, "utf8"), "{");
+    await h.plan();
+    assert.equal(await h.blocked(), true);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("/orchestrator models sets both roles on one screen and saves each change to the config file", async () => {
+  const { readFile } = await import("node:fs/promises");
+  (await import("@earendil-works/pi-coding-agent")).initTheme();
+  const h = await orchestratorHarness({ autoApprove: true });
+  const keys = { down: "\x1b[B", enter: "\r", escape: "\x1b" };
+  const type = (view: any, text: string) => { for (const char of text) view.handleInput(char); };
+  try {
+    h.ctx.mode = "tui";
+    h.ctx.modelRegistry.getAvailable = () => [{ provider: "a", id: "plan" }, { provider: "b", id: "run" }];
+    h.ctx.ui.custom = async (factory: Function) => {
+      let closed = false;
+      const view = factory({ requestRender: () => {} }, { fg: (_color: string, text: string) => text }, {}, () => { closed = true; });
+      view.handleInput(keys.enter); type(view, "plan"); view.handleInput(keys.enter);
+      view.handleInput(keys.down); view.handleInput(keys.enter); view.handleInput(keys.enter);
+      view.handleInput(keys.down); view.handleInput(keys.enter); type(view, "run"); view.handleInput(keys.enter);
+      view.handleInput(keys.down); view.handleInput(keys.down); view.handleInput(keys.enter);
+      const screen = view.render(120).join("\n").replace(/\x1b\[[0-9;]*m/g, "");
+      assert.match(screen, /Planner\s+a\/plan/);
+      assert.match(screen, /Executor\s+b\/run/);
+      view.handleInput(keys.escape);
+      assert.equal(closed, true);
+    };
+    await h.run("models");
+    assert.deepEqual(JSON.parse(await readFile(join(AGENT_DIR, "pi-orchestrator.json"), "utf8")), { autoApprove: false, planner: { model: "a/plan", thinking: "off" }, executor: { model: "b/run" } });
+  } finally { await h.close(); }
 });

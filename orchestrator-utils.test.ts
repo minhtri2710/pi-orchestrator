@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { advancePlan, approvePlan, availableDispatchTools, parseRole, restoreTools, roleFor, validatePlanSteps } from "./orchestrator-utils.ts";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { advancePlan, applyRow, approvePlan, availableDispatchTools, parseRole, readConfig, rowValue, restoreTools, roleFor, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
 
 function fixture() {
   return { id: "p1", goal: "change", approved: true, phase: "execute" as const, createdAt: "now", steps: [
@@ -64,6 +67,36 @@ test("re-approving a plan in review phase preserves review and allows finish", (
 test("validatePlanSteps rejects duplicate step IDs", () => {
   assert.doesNotThrow(() => validatePlanSteps([{ id: "one" }, { id: "two" }]));
   assert.throws(() => validatePlanSteps([{ id: "one" }, { id: "one" }]), /Duplicate plan step id: one/);
+});
+
+test("the config file auto-approves by default, round-trips, and rejects malformed content", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-orchestrator-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const file = join(dir, "pi-orchestrator.json");
+  assert.deepEqual(readConfig(file), { autoApprove: true });
+  const config: Config = { autoApprove: false, planner: { model: "a/plan", thinking: "high" }, executor: { model: "b/run" } };
+  writeConfig(file, config);
+  assert.deepEqual(readConfig(file), config);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  for (const [bad, message] of [["[]", /JSON object/], [`{"autoApprove":"yes"}`, /autoApprove/], [`{"planner":{"model":"nope"}}`, /planner/], [`{"executor":{"model":"a/b","thinking":"huge"}}`, /executor/], ["{", /JSON/]] as const) {
+    writeFileSync(file, bad);
+    assert.throws(() => readConfig(file), message, bad);
+  }
+});
+
+test("/orchestrator models rows set both roles, their thinking levels, and auto-approval", () => {
+  let config: Config = { autoApprove: true };
+  assert.equal(rowValue(config, "planner.thinking"), "-");
+  assert.equal(applyRow(config, "planner.thinking", "high"), config, "no thinking level without a model");
+  config = applyRow(config, "planner", "a/plan");
+  config = applyRow(config, "planner.thinking", "high");
+  config = applyRow(config, "planner", "a/other");
+  config = applyRow(config, "executor", "b/run");
+  config = applyRow(config, "auto", "off");
+  assert.deepEqual(config, { autoApprove: false, planner: { model: "a/other", thinking: "high" }, executor: { model: "b/run" } });
+  assert.deepEqual([rowValue(config, "planner"), rowValue(config, "planner.thinking"), rowValue(config, "executor.thinking"), rowValue(config, "auto")], ["a/other", "high", "default", "off"]);
+  config = applyRow(applyRow(config, "planner.thinking", "default"), "executor", "off");
+  assert.deepEqual(config, { autoApprove: false, planner: { model: "a/other" } });
 });
 
 test("a role is provider/id with an optional thinking level, or off; the plan phase picks the planner, approval the executor", () => {
