@@ -74,11 +74,11 @@ test("the config file auto-approves by default, round-trips, and rejects malform
   t.after(() => rmSync(dir, { recursive: true }));
   const file = join(dir, "pi-orchestrator.json");
   assert.deepEqual(readConfig(file), { autoApprove: true });
-  const config: Config = { autoApprove: false, planner: { model: "a/plan", thinking: "high" }, executor: { model: "b/run" } };
+  const config: Config = { autoApprove: false, enabled: true, planner: { model: "a/plan", thinking: "high" }, executor: { model: "b/run" } };
   writeConfig(file, config);
   assert.deepEqual(readConfig(file), config);
   assert.equal(statSync(file).mode & 0o777, 0o600);
-  for (const [bad, message] of [["[]", /JSON object/], [`{"autoApprove":"yes"}`, /autoApprove/], [`{"planner":{"model":"nope"}}`, /planner/], [`{"executor":{"model":"a/b","thinking":"huge"}}`, /executor/], ["{", /JSON/]] as const) {
+  for (const [bad, message] of [["[]", /JSON object/], [`{"autoApprove":"yes"}`, /autoApprove/], [`{"enabled":1}`, /enabled/], [`{"planner":{"model":"nope"}}`, /planner/], [`{"executor":{"model":"a/b","thinking":"huge"}}`, /executor/], ["{", /JSON/]] as const) {
     writeFileSync(file, bad);
     assert.throws(() => readConfig(file), message, bad);
   }
@@ -90,6 +90,7 @@ test("/orchestrator models rows set both roles, their thinking levels, and auto-
   assert.equal(applyRow(config, "planner.thinking", "high"), config, "no thinking level without a model");
   config = applyRow(config, "planner", "a/plan");
   config = applyRow(config, "planner.thinking", "high");
+  for (const [row, value] of [["planner", "a/plan"], ["planner.thinking", "high"], ["executor", "off"], ["auto", "on"]] as const) assert.equal(applyRow(config, row, value), config, `${row} unchanged`);
   config = applyRow(config, "planner", "a/other");
   config = applyRow(config, "executor", "b/run");
   config = applyRow(config, "auto", "off");
@@ -97,6 +98,8 @@ test("/orchestrator models rows set both roles, their thinking levels, and auto-
   assert.deepEqual([rowValue(config, "planner"), rowValue(config, "planner.thinking"), rowValue(config, "executor.thinking"), rowValue(config, "auto")], ["a/other", "high", "default", "off"]);
   config = applyRow(applyRow(config, "planner.thinking", "default"), "executor", "off");
   assert.deepEqual(config, { autoApprove: false, planner: { model: "a/other" } });
+  assert.equal(rowValue(config, "default"), "off");
+  assert.equal(rowValue(applyRow(config, "default", "on"), "default"), "on");
 });
 
 test("a role is provider/id with an optional thinking level, or off; the plan phase picks the planner, approval the executor", () => {

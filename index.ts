@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { Type } from "typebox";
-import { DynamicBorder, getAgentDir, getSelectListTheme, getSettingsListTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { DynamicBorder, FooterComponent, getAgentDir, getSelectListTheme, getSettingsListTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { fuzzyFilter, getKeybindings, Input, SelectList, SettingsList, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -56,7 +56,7 @@ class ModelPicker implements Component {
   invalidate() { this.list.invalidate(); }
 }
 
-const ROW_LABEL: Record<ModelRow, string> = { planner: "Planner", "planner.thinking": "Planner thinking", executor: "Executor", "executor.thinking": "Executor thinking", auto: "Auto-approve" };
+const ROW_LABEL: Record<ModelRow, string> = { planner: "Planner", "planner.thinking": "Planner thinking", executor: "Executor", "executor.thinking": "Executor thinking", auto: "Auto-approve", default: "On in new sessions" };
 /** /orchestrator models: both roles, their thinking levels, and auto-approval on one screen, framed like /settings. */
 class ModelsView implements Component {
   private border: DynamicBorder;
@@ -67,8 +67,9 @@ class ModelsView implements Component {
     this.hint = hint;
     const items = MODEL_ROWS.map((row) => ({
       id: row, label: ROW_LABEL[row], currentValue: rowValue(config, row),
-      description: row === "auto" ? "on: a recorded plan runs at once; off: it waits for /orchestrator approve" : row.endsWith("thinking") ? "Thinking level for this role; default keeps the session's" : "Model for this phase; off runs it on the session's model",
-      ...(row === "auto" ? { values: ["on", "off"] } : row.endsWith("thinking") ? { values: THINKING_VALUES } : { submenu: (current: string, close: (value?: string) => void) => new ModelPicker(["off", ...models], current, close) }),
+      description: row === "auto" ? "on: a recorded plan runs at once; off: it waits for /orchestrator approve" : row === "default" ? "on: a session with no saved orchestrator state starts in plan mode" : row.endsWith("thinking") ? "Thinking level for this role; default keeps the session's" : "Model for this phase; off runs it on the session's model",
+      // A saved model that lost its credentials stays listed, so the cursor never lands on `off` for it.
+      ...(row === "auto" || row === "default" ? { values: ["on", "off"] } : row.endsWith("thinking") ? { values: THINKING_VALUES } : { submenu: (current: string, close: (value?: string) => void) => new ModelPicker(["off", ...(current === "off" || models.includes(current) ? models : [current, ...models])], current, close) }),
     }));
     this.list = new SettingsList(items, items.length, getSettingsListTheme(), (row, value) => onChange(row as ModelRow, value), done);
   }
@@ -97,6 +98,8 @@ export default function (pi: ExtensionAPI) {
   let originalModel: Role | null = null;
   /** Bumped by each session start and shutdown; a load begun under an older one drops its result. */
   let generation = 0;
+  /** Set when the session had no saved orchestrator state, so the configured default applies to it. */
+  let fresh = false;
 
   function loadConfig(ctx: ExtensionContext) {
     try { config = readConfig(configFile()); configError = undefined; }
@@ -136,7 +139,6 @@ export default function (pi: ExtensionAPI) {
    * credentials leaves the session as it is and says so.
    */
   async function applyRole(ctx: ExtensionContext) {
-    loadConfig(ctx);
     const role = roleFor(enabled, executionApproved, config);
     const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
     const own = current ? { model: current, thinking: pi.getThinkingLevel() } : null;
@@ -154,6 +156,49 @@ export default function (pi: ExtensionAPI) {
     // Forgotten only once restored, so a failed restore is retried by the next switch.
     if (!enabled) originalModel = null;
   }
+
+  /**
+   * While the mode is on, the footer's model slot names the phase before the model the session runs on now, which a
+   * failed role switch leaves unchanged. Pi lets an extension replace only the whole footer, so this hands Pi's own
+   * FooterComponent a view of the session whose model id carries the phase; Pi's footer comes back when the mode ends.
+   * The view holds only the session fields FooterComponent reads; Pi keeps some of them off the extension context.
+   */
+  let footerShown = false;
+  function showFooter(ctx: ExtensionContext) {
+    if (!ctx.hasUI) return;
+    ctx.ui.setStatus("pi-orchestrator", undefined);
+    if (!enabled) { if (footerShown) { footerShown = false; ctx.ui.setFooter(undefined); } return; }
+    // Installed once: Pi renders the footer every frame, and each render reads the phase and model anew.
+    if (footerShown) return;
+    footerShown = true;
+    ctx.ui.setFooter((tui, _theme, data) => {
+      // One labeled model per model and phase: FooterComponent caches its usage scan on the model's identity.
+      let labeled: { from?: ExtensionContext["model"]; phase: string; model?: ExtensionContext["model"] } = { phase: "" };
+      const label = () => {
+        const model = ctx.model, phase = executionApproved ? "executing" : "planning";
+        if (labeled.from !== model || labeled.phase !== phase) labeled = { from: model, phase, model: model && { ...model, id: `${phase} · ${model.id}` } };
+        return labeled.model;
+      };
+      const session = {
+        sessionManager: ctx.sessionManager,
+        get state() { return { model: label(), thinkingLevel: pi.getThinkingLevel() }; },
+        get model() { return label(); },
+        // shortcut: no routed-model arrow; Pi exposes no way to tell a virtual model, add it if Pi exports isVirtualModel.
+        routedModel: undefined,
+        getContextUsage: () => ctx.getContextUsage(),
+        modelRuntime: { isUsingSubscription: (provider: string) => !!ctx.model && ctx.modelRegistry.isUsingOAuth(ctx.model) && ctx.modelRegistry.getProvider(provider)?.auth.oauth?.isSubscription === true },
+      };
+      const footer = new FooterComponent(session as never, data);
+      const unsubscribe = data.onBranchChange(() => tui.requestRender());
+      return { render: (width: number) => {
+        // Read each frame, as /settings can turn auto-compaction on or off while the mode is on.
+        footer.setAutoCompactEnabled((pi.getSettings().compaction as { enabled?: boolean } | undefined)?.enabled !== false);
+        return footer.render(width);
+      }, invalidate: () => footer.invalidate(), dispose: unsubscribe };
+    });
+  }
+  /** Load errors still go to the status line: the footer shows only while the mode is on. */
+  const reportError = (ctx: ExtensionContext, error: unknown) => ctx.ui.setStatus("pi-orchestrator", error instanceof Error ? error.message : String(error));
 
   /** Cancels teamwork workflows or stops swarm workers; ones that cannot be are named to the user, who then has to stop them. */
   async function cancelDispatched(ctx: ExtensionContext, field: Dispatched, ids: readonly string[]) {
@@ -188,8 +233,9 @@ export default function (pi: ExtensionAPI) {
 
   /** Workers run only while a plan is approved for execution; the state is saved even when a model switch throws. */
   async function settle(ctx: ExtensionContext) {
+    loadConfig(ctx);
     if (!enabled || !executionApproved) await stopDispatched(ctx);
-    try { await applyRole(ctx); } finally { await saveState(); }
+    try { await applyRole(ctx); } finally { showFooter(ctx); await saveState(); }
   }
 
   async function loadState(ctx: ExtensionContext, recoverOnly: boolean, gen: number) {
@@ -201,6 +247,7 @@ export default function (pi: ExtensionAPI) {
       enabled = false;
       executionApproved = false;
       initialized = true;
+      fresh = true;
       return;
     }
     const next = await getDurableRuntime(ctx, "pi-orchestrator");
@@ -213,14 +260,18 @@ export default function (pi: ExtensionAPI) {
     plan = saved?.plan ?? undefined;
     enabled = saved?.enabled ?? false;
     originalModel = saved?.originalModel ?? null;
-    executionApproved = false;
+    // Without auto-approval, approval does not outlive the runtime, so neither does the executor model: planning resumes on the planner or the session's model.
+    // With auto-approval nobody would grant it again, so a plan approved before keeps it and resumes at its running step.
+    loadConfig(ctx);
+    executionApproved = Boolean(enabled && config.autoApprove && plan?.approved && plan.phase !== "complete");
     initialized = true;
     reconcileMode();
-    // Approval does not outlive the runtime, so neither does the executor model: planning resumes on the planner or the session's model.
     const held = originalModel;
     try { await applyRole(ctx); } catch (error) { ctx.ui.notify(`Orchestrator could not switch models: ${error instanceof Error ? error.message : String(error)}`, "warning"); }
-    // Nor do the workers it dispatched. In the background: an abort waits for a worker's running tool, which would hold up the caller's tool call.
-    if (plan?.dispatched?.length || plan?.workers?.length || originalModel !== held) void stopDispatched(ctx).then(() => gen === generation ? saveState() : undefined).catch((error) => ctx.ui.setStatus("pi-orchestrator", error instanceof Error ? error.message : String(error)));
+    showFooter(ctx);
+    // Workers it dispatched end with approval, and a resumed plan keeps them. In the background: an abort waits for a worker's running tool, which would hold up the caller's tool call.
+    const stop = !executionApproved && Boolean(plan?.dispatched?.length || plan?.workers?.length);
+    if (stop || originalModel !== held) void (stop ? stopDispatched(ctx) : Promise.resolve()).then(() => gen === generation ? saveState() : undefined).catch((error) => reportError(ctx, error));
   }
 
   async function ensureInitialized(ctx: ExtensionContext, recoverOnly = false) {
@@ -231,7 +282,21 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  const setEnabled = async (value: boolean, ctx: ExtensionContext) => { enabled = value; executionApproved = false; reconcileMode(); await settle(ctx); };
+  // The saved plan loses approval too, so a reload with auto-approval does not resume it.
+  const setEnabled = async (value: boolean, ctx: ExtensionContext) => { enabled = value; executionApproved = false; if (plan) plan.approved = false; reconcileMode(); await settle(ctx); };
+  async function turnOn(ctx: ExtensionContext) {
+    if (!enabled) { originalTools = pi.getActiveTools(); baselineTools = [...originalTools]; }
+    await setEnabled(true, ctx);
+  }
+  /** A session with no saved state starts on when the config says so; only with a UI, so `pi -p` and RPC runs keep their write tools. */
+  async function applyDefault(ctx: ExtensionContext, gen: number) {
+    if (!fresh || !config.enabled || !ctx.hasUI || gen !== generation) return;
+    fresh = false;
+    await ensureInitialized(ctx);
+    if (gen !== generation || enabled) return;
+    await turnOn(ctx);
+    ctx.ui.notify("Orchestrator plan mode is on by default (/orchestrator default off to change).", "info");
+  }
   /** Approves `value`, enables execution on the executor, and tells the model to run it; `steer` reaches the next LLM call of a running turn. */
   async function startExecution(ctx: ExtensionContext, value: Plan, deliverAs: "steer" | "followUp") {
     approvePlan(value);
@@ -346,7 +411,7 @@ export default function (pi: ExtensionAPI) {
     handler: async (args, ctx) => {
       await ensureInitialized(ctx);
       const action = args.trim() || "status";
-      if (action === "status") { ctx.ui.notify(plan ? `${enabled ? plan.phase.toUpperCase() : "DISABLED"} · ${executionApproved ? "approved this runtime" : "approval required"}\n${planText(plan)}` : enabled ? "Plan mode enabled; no plan yet." : "Orchestrator disabled.", "info"); return; }
+      if (action === "status") { ctx.ui.notify(plan ? `${enabled ? plan.phase.toUpperCase() : "DISABLED"} · ${executionApproved ? "approved" : "approval required"}\n${planText(plan)}` : enabled ? "Plan mode enabled; no plan yet." : "Orchestrator disabled.", "info"); return; }
       if (action === "off") { await setEnabled(false, ctx); ctx.ui.notify("Orchestrator disabled; previous tool selection restored.", "info"); return; }
       if (action === "approve") {
         if (!plan || !enabled) { ctx.ui.notify("Enable orchestrator mode and create a plan first.", "warning"); return; }
@@ -367,13 +432,13 @@ export default function (pi: ExtensionAPI) {
       };
       if (action === "models") {
         const summary = `Session model: ${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "none"}. Saved to ${configFile()}${configError ? ` (invalid: ${configError})` : ""}.`;
-        if (ctx.mode !== "tui") { ctx.ui.notify(`${summary}\nPlanner: ${show(config.planner)}\nExecutor: ${show(config.executor)}\nAuto-approve: ${config.autoApprove ? "on" : "off"}\nSet with /orchestrator planner|executor provider/id [thinking] | off, /orchestrator auto on|off.`, "info"); return; }
+        if (ctx.mode !== "tui") { ctx.ui.notify(`${summary}\nPlanner: ${show(config.planner)}\nExecutor: ${show(config.executor)}\nAuto-approve: ${config.autoApprove ? "on" : "off"}\nOn in new sessions: ${config.enabled ? "on" : "off"}\nSet with /orchestrator planner|executor provider/id [thinking] | off, /orchestrator auto on|off, /orchestrator default on|off.`, "info"); return; }
         const models = ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`);
         // Saves run one after another, in the order the rows changed.
         let saving = Promise.resolve();
         await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
           const view: ModelsView = new ModelsView(summary, config, models, (text) => theme.fg("border", text), (row, value) => {
-            saving = saving.then(async () => { if (await save(applyRow(config, row, value))) await settle(ctx); }).catch((error) => ctx.ui.notify(`pi-orchestrator: ${error instanceof Error ? error.message : String(error)}`, "error")).finally(() => { view.show(config); tui.requestRender(); });
+            saving = saving.then(async () => { const next = applyRow(config, row, value); if (next !== config && (await save(next))) await settle(ctx); }).catch((error) => ctx.ui.notify(`pi-orchestrator: ${error instanceof Error ? error.message : String(error)}`, "error")).finally(() => { view.show(config); tui.requestRender(); });
           }, () => done());
           return view;
         });
@@ -395,14 +460,15 @@ export default function (pi: ExtensionAPI) {
         if (await save({ ...config, autoApprove: rest[0] === "on" })) ctx.ui.notify(`Orchestrator auto-approve: ${rest[0]}.`, "info");
         return;
       }
-      if (action === "on") { if (!enabled) { originalTools = pi.getActiveTools(); baselineTools = [...originalTools]; } await setEnabled(true, ctx); ctx.ui.notify(config.autoApprove ? "Plan mode enabled. Read-only tools until a plan is recorded; it then runs at once." : "Plan mode enabled. Read-only tools only. Create a plan, inspect it, then use /orchestrator approve.", "info"); return; }
-      ctx.ui.notify("Usage: /orchestrator on|off|status|approve|models|planner|executor|auto on|off", "info");
+      if (verb === "default" && (rest[0] === "on" || rest[0] === "off") && rest.length === 1) {
+        if (await save({ ...config, enabled: rest[0] === "on" })) ctx.ui.notify(`Orchestrator in new sessions: ${rest[0]}.`, "info");
+        return;
+      }
+      if (action === "on") { await turnOn(ctx); ctx.ui.notify(config.autoApprove ? "Plan mode enabled. Read-only tools until a plan is recorded; it then runs at once." : "Plan mode enabled. Read-only tools only. Create a plan, inspect it, then use /orchestrator approve.", "info"); return; }
+      ctx.ui.notify("Usage: /orchestrator on|off|status|approve|models|planner|executor|auto on|off|default on|off", "info");
     },
   });
-  pi.on("session_start", (_event, ctx) => { loadConfig(ctx); generation++; initialized = false; initializing = undefined; runtime = undefined; void ensureInitialized(ctx, true).catch((error) => ctx.ui.setStatus("pi-orchestrator", error instanceof Error ? error.message : String(error))); });
-  pi.on("agent_before_settle", async (_event, ctx) => {
-    if (enabled && (plan?.phase === "execute" || plan?.phase === "review") && executionApproved) ctx.ui.setStatus("pi-orchestrator", "approved plan · use orchestrator_review with verification evidence");
-    else ctx.ui.setStatus("pi-orchestrator", undefined);
-  });
+  // A session switch or reload removes every extension footer; the next show installs it again.
+  pi.on("session_start", (_event, ctx) => { footerShown = false; fresh = false; loadConfig(ctx); const gen = ++generation; initialized = false; initializing = undefined; runtime = undefined; void ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => reportError(ctx, error)); });
   pi.on("session_shutdown", async (event, ctx) => { directOwners.clear(); directTracking.clear(); if (event.reason !== "reload") { generation++; await closeDurableRuntime(ctx, "pi-orchestrator"); runtime = undefined; initialized = false; initializing = undefined; } });
 }

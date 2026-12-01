@@ -58,8 +58,8 @@ export function parseRole(args: string): Role | null {
   return thinking ? { model, thinking } : { model };
 }
 export const CONFIG_FILE = "pi-orchestrator.json";
-/** `autoApprove` starts execution as soon as a plan is recorded; the roles pick each phase's model. */
-export type Config = Roles & { autoApprove: boolean };
+/** `autoApprove` starts execution as soon as a plan is recorded; `enabled` turns the mode on in a session with no saved state; the roles pick each phase's model. */
+export type Config = Roles & { autoApprove: boolean; enabled?: boolean };
 
 function roleOf(value: unknown, field: string, file: string): Role | undefined {
   if (value === undefined) return undefined;
@@ -77,10 +77,10 @@ export function readConfig(file: string): Config {
   }
   const parsed: unknown = JSON.parse(text);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file} must be a JSON object`);
-  const raw = parsed as { autoApprove?: unknown; planner?: unknown; executor?: unknown };
-  if (raw.autoApprove !== undefined && typeof raw.autoApprove !== "boolean") throw new Error(`autoApprove in ${file} must be true or false`);
+  const raw = parsed as { autoApprove?: unknown; enabled?: unknown; planner?: unknown; executor?: unknown };
+  for (const field of ["autoApprove", "enabled"] as const) if (raw[field] !== undefined && typeof raw[field] !== "boolean") throw new Error(`${field} in ${file} must be true or false`);
   const planner = roleOf(raw.planner, "planner", file), executor = roleOf(raw.executor, "executor", file);
-  return { autoApprove: raw.autoApprove ?? true, ...(planner ? { planner } : {}), ...(executor ? { executor } : {}) };
+  return { autoApprove: raw.autoApprove as boolean | undefined ?? true, ...(raw.enabled !== undefined ? { enabled: raw.enabled as boolean } : {}), ...(planner ? { planner } : {}), ...(executor ? { executor } : {}) };
 }
 
 /** Written beside the file and renamed over it, so a crash or a second Pi never leaves half a file. */
@@ -96,20 +96,23 @@ export function writeConfig(file: string, config: Config) {
   }
 }
 
-/** /orchestrator models rows: each role's model and thinking level, and auto-approval. */
-export const MODEL_ROWS = ["planner", "planner.thinking", "executor", "executor.thinking", "auto"] as const;
+/** /orchestrator models rows: each role's model and thinking level, auto-approval, and whether new sessions start on. */
+export const MODEL_ROWS = ["planner", "planner.thinking", "executor", "executor.thinking", "auto", "default"] as const;
 export type ModelRow = (typeof MODEL_ROWS)[number];
 export const THINKING_VALUES = ["default", ...LEVELS];
 export function rowValue(config: Config, row: ModelRow): string {
   if (row === "auto") return config.autoApprove ? "on" : "off";
+  if (row === "default") return config.enabled ? "on" : "off";
   const [role, field] = row.split(".") as ["planner" | "executor", string | undefined];
   const current = config[role];
   if (!field) return current?.model ?? "off";
   return current ? current.thinking ?? "default" : "-";
 }
-/** The config after one row is set; a thinking level needs its role's model, and keeps when the model changes. */
+/** The config after one row is set, the same object when nothing changes; a thinking level needs its role's model, and keeps when the model changes. */
 export function applyRow(config: Config, row: ModelRow, value: string): Config {
+  if (rowValue(config, row) === value) return config;
   if (row === "auto") return { ...config, autoApprove: value === "on" };
+  if (row === "default") return { ...config, enabled: value === "on" };
   const [role, field] = row.split(".") as ["planner" | "executor", string | undefined];
   const current = config[role], next: Config = { ...config };
   if (!field) {

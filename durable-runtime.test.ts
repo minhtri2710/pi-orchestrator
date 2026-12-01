@@ -6,12 +6,15 @@ import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "./dur
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import { writeConfig, type Config } from "./orchestrator-utils.ts";
 
 // Tests never read the real agent directory; each harness starts from its own config, approval gate on unless a test turns auto on.
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "orchestrator-agent-"));
 process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
 process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
+initTheme("dark");
 const setConfig = (config: Config = { autoApprove: false }) => writeConfig(join(AGENT_DIR, "pi-orchestrator.json"), config);
 
 const TestState = defineDoc<{ value: number }>({ kind: "orchestrator.runtime-test", version: 1, scope: "session", initial: () => ({ value: 0 }), checkpointWhen: () => false });
@@ -49,23 +52,31 @@ test("the session runs on the planner while planning, the executor once approved
     getAllTools: () => ["read", "grep", "find", "ls", "bash", "edit", "write", "orchestrator_plan", "orchestrator_review", "orchestrator_dispatch"].map((name) => ({ name })),
     getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: () => {},
     setModel: async (next: any) => { model = next; switched.push(`${next.provider}/${next.id}`); return next.id !== "gone"; },
-    getThinkingLevel: () => thinking, setThinkingLevel: (level: string) => { thinking = level; },
+    getThinkingLevel: () => thinking, setThinkingLevel: (level: string) => { thinking = level; }, getSettings: () => ({}),
   };
   orchestrator(pi as any);
-  const ctx = { ...context(`memory-${crypto.randomUUID()}`), hasUI: true, tools: [], get model() { return model; },
-    modelRegistry: { getAll: () => [], getProvider: () => undefined, find: (provider: string, id: string) => models[`${provider}/${id}`] },
-    ui: { notify: (text: string) => notes.push(text), confirm: async () => true, setStatus: () => {} } } as any;
+  let footer: any;
+  const base = context(`memory-${crypto.randomUUID()}`);
+  const ctx = { ...base, sessionManager: { ...base.sessionManager, getCwd: () => "/w", getSessionName: () => undefined, getEntries: () => [], getEntryCount: () => 0, getLeafId: () => null }, getContextUsage: () => undefined,
+    hasUI: true, tools: [], get model() { return model; },
+    modelRegistry: { getAll: () => [], getProvider: () => undefined, isUsingOAuth: () => false, find: (provider: string, id: string) => models[`${provider}/${id}`] },
+    ui: { notify: (text: string) => notes.push(text), confirm: async () => true, setStatus: () => {}, setFooter: (factory: any) => { footer = factory; } } } as any;
+  const data = { getGitBranch: () => null, getExtensionStatuses: () => new Map(), getAvailableProviderCount: () => 1, onBranchChange: () => () => {} };
+  const modelSlot = () => stripVTControlCharacters(footer?.({ requestRender() {} }, {}, data).render(120)[1]).trim().split(/ {2,}/).at(-1);
   try {
     await commands.orchestrator.handler("planner a/plan high", ctx);
     await commands.orchestrator.handler("executor b/run", ctx);
     assert.deepEqual(switched, [], "roles apply only in orchestrator mode");
     await tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }] }, undefined, undefined, ctx);
     assert.deepEqual([switched.at(-1), thinking], ["a/plan", "high"]);
+    assert.equal(modelSlot(), "planning · plan");
     await commands.orchestrator.handler("approve", ctx);
     assert.equal(switched.at(-1), "b/run");
+    assert.equal(modelSlot(), "executing · run");
     await tools.orchestrator_review.execute("t", { action: "complete_step", stepId: "one", evidence: "ok" }, undefined, undefined, ctx);
     await tools.orchestrator_review.execute("t", { action: "finish", evidence: "done" }, undefined, undefined, ctx);
     assert.deepEqual([switched.at(-1), thinking], ["s/own", "medium"]);
+    assert.equal(footer, undefined, "Pi's own footer comes back when the mode ends");
     await commands.orchestrator.handler("planner nope", ctx);
     assert.match(notes.at(-1)!, /provider\/id/);
     await commands.orchestrator.handler("models", ctx);
@@ -118,7 +129,7 @@ async function orchestratorHarness(config?: Config) {
     sessionManager: { getSessionId: () => sessionId, getSessionDir: () => dir },
     get tools() { return [{ name: "teamwork_workflow" }, { name: "swarm" }]; }, executeTool: (...args: any[]) => state.executeTool(...args),
     modelRegistry: { getAll: () => [], getProvider: () => undefined, find: (provider: string, id: string) => models[`${provider}/${id}`] },
-    ui: { notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: () => {} } }) as any;
+    ui: { notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: () => {}, setFooter: () => {} } }) as any;
   const ctx = make();
   const run = (command: string, c = ctx) => commands.orchestrator.handler(command, c);
   const plan = (c = ctx) => tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }] }, undefined, undefined, c);
@@ -365,6 +376,29 @@ test("auto-approval runs a recorded plan at once on the executor; a replan goes 
   } finally { await h.run("off"); await h.close(); }
 });
 
+test("enabled in the config turns the mode on in a session with no saved state, and only there", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, enabled: true });
+  const settled = async (c = h.ctx) => { for (let i = 0; i < 100 && !(await h.blocked(c)); i++) await new Promise((resolve) => setTimeout(resolve, 5)); return h.blocked(c); };
+  try {
+    assert.equal(await settled(), true, "a new session starts in plan mode");
+    await h.run("off");
+    await h.start();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(await h.blocked(), false, "a session with saved state keeps it");
+    const headless = { ...h.make(), hasUI: false };
+    await h.start(headless);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(await h.blocked(headless), false, "pi -p and RPC runs keep their write tools");
+    await h.run("default off");
+    const next = h.make();
+    await h.start(next);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(await h.blocked(next), false);
+    await closeDurableRuntime(next, "pi-orchestrator");
+    await closeDurableRuntime(headless, "pi-orchestrator");
+  } finally { await h.run("off"); await h.close(); }
+});
+
 test("roles live in the agent config file; an invalid file turns auto-approval off and is never overwritten", async () => {
   const { readFile, writeFile } = await import("node:fs/promises");
   const file = join(AGENT_DIR, "pi-orchestrator.json");
@@ -407,5 +441,63 @@ test("/orchestrator models sets both roles on one screen and saves each change t
     };
     await h.run("models");
     assert.deepEqual(JSON.parse(await readFile(join(AGENT_DIR, "pi-orchestrator.json"), "utf8")), { autoApprove: false, planner: { model: "a/plan", thinking: "off" }, executor: { model: "b/run" } });
+  } finally { await h.close(); }
+});
+
+test("with auto-approval a reload resumes an approved plan at its running step, on the executor, with its workers", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: { model: "b/run" } });
+  const key = Symbol.for("pi-swarm.host"), host = globalThis as Record<symbol, unknown>;
+  const stopped: string[][] = [];
+  try {
+    host[key] = { version: 1, cancel: async (_ctx: unknown, ids: readonly string[]) => { stopped.push([...ids]); } };
+    h.state.executeTool = async () => ({ result: { content: [], details: { id: "wk1" } }, isError: false });
+    await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }, { id: "two", task: "then" }] }, undefined, undefined, h.ctx);
+    await h.tools.orchestrator_dispatch.execute("t", { tool: "swarm", arguments: { action: "add", name: "w", brief: "b" } }, undefined, undefined, h.ctx);
+    await h.review("complete_step", "one");
+    await h.start();
+    assert.equal(await h.blocked(), false);
+    assert.equal(h.state.model.id, "run");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(stopped, [], "a resumed plan keeps the workers it dispatched");
+    await h.review("complete_step", "two");
+    await h.review("finish");
+    assert.deepEqual(stopped, [["wk1"]]);
+  } finally { delete host[key]; await h.run("off"); await h.close(); }
+});
+
+test("with auto-approval a plan stopped by /orchestrator off stays read-only after on and a reload", async () => {
+  const h = await orchestratorHarness({ autoApprove: true });
+  try {
+    await h.plan();
+    await h.run("off");
+    await h.run("on");
+    await h.start();
+    assert.equal(await h.blocked(), true);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("/orchestrator models keeps a saved model without credentials in its list, and a change that changes nothing writes nothing", async () => {
+  const { existsSync, rmSync: remove } = await import("node:fs");
+  (await import("@earendil-works/pi-coding-agent")).initTheme();
+  const file = join(AGENT_DIR, "pi-orchestrator.json");
+  const h = await orchestratorHarness({ autoApprove: true, planner: { model: "gone/model" } });
+  try {
+    h.ctx.mode = "tui";
+    h.ctx.modelRegistry.getAvailable = () => [{ provider: "a", id: "plan" }];
+    h.ctx.ui.custom = async (factory: Function) => {
+      const view = factory({ requestRender: () => {} }, { fg: (_color: string, text: string) => text }, {}, () => {});
+      view.handleInput("\r");
+      assert.match(view.render(120).join("\n").replace(/\x1b\[[0-9;]*m/g, ""), /→ gone\/model/);
+      view.handleInput("\x1b"); view.handleInput("\x1b");
+    };
+    await h.run("models");
+    remove(file);
+    h.ctx.ui.custom = async (factory: Function) => {
+      const view = factory({ requestRender: () => {} }, { fg: (_color: string, text: string) => text }, {}, () => {});
+      view.handleInput("\x1b[B"); view.handleInput("\r");
+      view.handleInput("\x1b");
+    };
+    await h.run("models");
+    assert.equal(existsSync(file), false, "a thinking level for a role without a model writes no file");
   } finally { await h.close(); }
 });
