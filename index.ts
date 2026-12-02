@@ -11,7 +11,7 @@ import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime, type Durable
 const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review"];
 /** Tools that change nothing, by name: Pi's own and the search, web and recall tools of common extensions. */
 // shortcut: other extensions' read-only tools are listed here while they do not set `readOnlyHint` yet; drop a name once its extension sets it.
-const READ_ONLY = new Set(["read", "grep", "find", "ls", "ffgrep", "fffind", "websearch", "codesearch", "web_fetch", "get_fetch_content", "context7", "deepwiki", "vcc_recall", "ask_user_question", "orchestrator_plan"]);
+const READ_ONLY = new Set(["read", "grep", "find", "ls", "ffgrep", "fffind", "websearch", "codesearch", "web_fetch", "get_fetch_content", "context7", "deepwiki", "vcc_recall", "ask_user_question", "orchestrator_plan", "orchestrator_direct"]);
 const PlanSchema = Type.Object({
   goal: Type.String({ minLength: 1, maxLength: 4000 }),
   steps: Type.Array(Type.Object({ id: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 4000 }), files: Type.Optional(Type.Array(Type.String(), { maxItems: 100 })), verify: Type.Optional(Type.Array(Type.String(), { maxItems: 20 })), replanIf: Type.Optional(Type.Array(Type.String(), { maxItems: 20 })) }), { minItems: 1, maxItems: 30 }),
@@ -108,6 +108,8 @@ export default function (pi: ExtensionAPI) {
   let baselineTools: string[] = [];
   let originalTools: string[] = [];
   let executionApproved = false;
+  /** Full tools for the current request only: set by orchestrator_direct, cleared when the agent settles. Never saved. */
+  let direct = false;
   let runtime: DurableRuntime | undefined;
   let initialized = false;
   let initializing: Promise<void> | undefined;
@@ -130,15 +132,23 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  /** Whether plan mode may run `name`: a listed tool, or one its author annotated as read-only. */
-  const readOnly = (name: string) => READ_ONLY.has(name) || pi.getAllTools().find((tool) => tool.name === name)?.annotations?.readOnlyHint === true;
+  /** A plan approved and not yet finished: `finish` keeps `approved` on the completed plan. */
+  const approvedPlan = () => Boolean(plan?.approved && plan.phase !== "complete");
+  /** Tools that start workers; only an approved plan tracks and stops them, so a direct request may not run them. */
+  const dispatches = (name: string) => name === "teamwork_workflow" || name === "teamwork_send" || name === "swarm";
+  /** Whether plan mode may run `name`: a listed tool, one its author annotated as read-only, or one that only reaches other tools (codemode, tool_search), whose nested calls pass through `tool_call` themselves. */
+  const readOnly = (name: string) => {
+    if (READ_ONLY.has(name)) return true;
+    const tool = pi.getAllTools().find((info) => info.name === name);
+    return tool?.annotations?.readOnlyHint === true || tool?.reachesTools !== undefined;
+  };
 
   /** The tools Pi had active right after the orchestrator last set them; what differs from it now, the user or another extension changed. */
   let lastSet: string[] | undefined;
   /** A tool the user turned on or off since the last `reconcileMode` (for example in /config) joins or leaves the session's own tools, so the next switch keeps it. */
   function absorbToggles() {
     if (!lastSet) return;
-    const current = pi.getActiveTools(), own = new Set(OWN_TOOLS);
+    const current = pi.getActiveTools(), own = new Set([...OWN_TOOLS, "orchestrator_direct"]);
     const added = current.filter((name) => !lastSet!.includes(name) && !own.has(name));
     const removed = new Set(lastSet.filter((name) => !current.includes(name) && !own.has(name)));
     if (!added.length && !removed.size) return;
@@ -149,10 +159,10 @@ export default function (pi: ExtensionAPI) {
   /** Plan mode keeps the session's read-only tools; an approved plan gets every tool the session had, plus the orchestrator's own. */
   function reconcileMode() {
     absorbToggles();
-    if (!enabled) { executionApproved = false; lastSet = undefined; pi.setActiveTools(originalTools); return; }
+    if (!enabled) { executionApproved = false; direct = false; lastSet = undefined; pi.setActiveTools(originalTools); return; }
     const available = new Set(pi.getAllTools().map((tool) => tool.name));
     // A paused plan (a user message, a review) lets the planner call orchestrator_review: resume, finish or replan.
-    const wanted = executionApproved ? [...baselineTools, ...OWN_TOOLS] : [...baselineTools.filter(readOnly), "orchestrator_plan", ...(plan?.approved && plan.suspendedExecution ? ["orchestrator_review"] : [])];
+    const wanted = executionApproved ? [...baselineTools, ...OWN_TOOLS] : direct ? [...baselineTools.filter((name) => !dispatches(name)), "orchestrator_plan"] : [...baselineTools.filter(readOnly), "orchestrator_plan", ...(!approvedPlan() ? ["orchestrator_direct"] : plan?.suspendedExecution ? ["orchestrator_review"] : [])];
     pi.setActiveTools([...new Set(wanted)].filter((name) => available.has(name)));
     lastSet = pi.getActiveTools();
   }
@@ -328,7 +338,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   // The saved plan loses approval too, so a reload with auto-approval does not resume it.
-  const setEnabled = async (value: boolean, ctx: ExtensionContext) => { enabled = value; executionApproved = false; if (plan) { plan.approved = false; plan.suspendedExecution = false; } reconcileMode(); await settle(ctx); };
+  const setEnabled = async (value: boolean, ctx: ExtensionContext) => { enabled = value; executionApproved = false; direct = false; if (plan) { plan.approved = false; plan.suspendedExecution = false; } reconcileMode(); await settle(ctx); };
   async function turnOn(ctx: ExtensionContext) {
     if (!enabled) { originalTools = pi.getActiveTools(); baselineTools = [...originalTools]; }
     await setEnabled(true, ctx);
@@ -380,7 +390,8 @@ export default function (pi: ExtensionAPI) {
     // Fails closed: until the state has loaded, plan mode may be on.
     try { await ensureInitialized(ctx, true); }
     catch (error) { return { block: true, reason: `Orchestrator state did not load (${error instanceof Error ? error.message : String(error)}); only read-only tools run until it does.` }; }
-    if (enabled && !executionApproved && !(event.toolName === "orchestrator_review" && plan?.approved && plan.suspendedExecution)) return { block: true, reason: config.autoApprove ? "Orchestrator plan mode is read-only until a plan is recorded with orchestrator_plan." : "Orchestrator plan mode is read-only until the user approves with /orchestrator approve." };
+    if (enabled && !executionApproved && direct && dispatches(event.toolName)) return { block: true, reason: "Workers are dispatched only from an approved plan; record one with orchestrator_plan." };
+    if (enabled && !executionApproved && !direct && !(event.toolName === "orchestrator_review" && plan?.approved && plan.suspendedExecution)) return { block: true, reason: config.autoApprove ? "Orchestrator plan mode is read-only until a plan is recorded with orchestrator_plan." : "Orchestrator plan mode is read-only until the user approves with /orchestrator approve." };
   });
   // teamwork_send starts a workflow the same way, so it is tracked like teamwork_workflow.
   const teamwork = (name: string) => name === "teamwork_workflow" || name === "teamwork_send";
@@ -388,7 +399,7 @@ export default function (pi: ExtensionAPI) {
   const directOwners = new Map<string, Plan>();
   const directTracking = new Map<string, Promise<void>[]>();
   pi.on("tool_execution_start", (event) => {
-    if ((teamwork(event.toolName) || event.toolName === "swarm") && plan && enabled && executionApproved) {
+    if (dispatches(event.toolName) && plan && enabled && executionApproved) {
       directOwners.set(event.toolCallId, plan);
     }
   });
@@ -452,14 +463,14 @@ export default function (pi: ExtensionAPI) {
       if (!enabled) { originalTools = pi.getActiveTools(); baselineTools = [...originalTools]; }
       const value: Plan = { id: `plan-${Date.now().toString(36)}`, goal: params.goal, steps: params.steps.map((step) => ({ ...step, status: "pending" })), approved: false, phase: "plan", createdAt: new Date().toISOString(), ...(plan?.dispatched?.length ? { dispatched: plan.dispatched } : {}), ...(plan?.workers?.length ? { workers: plan.workers } : {}) };
       // Carries the replaced plan's workflows and workers over, so settling stops them.
-      plan = value; enabled = true; executionApproved = false; reconcileMode(); await settle(ctx);
+      plan = value; enabled = true; executionApproved = false; direct = false; reconcileMode(); await settle(ctx);
       if (!config.autoApprove) return { content: [{ type: "text", text: `Plan ${value.id} recorded (${value.steps.length} steps).\n\nAwaiting explicit user approval via /orchestrator approve. No write tools are enabled.` }], details: structuredClone(value) };
       await startExecution(ctx, value, "steer");
       return { content: [{ type: "text", text: `Plan ${value.id} recorded (${value.steps.length} steps).\n\nAuto-approved: execution tools are enabled. Execute the plan now, starting with the running step.` }], details: structuredClone(value) };
     },
   });
   pi.registerTool({
-    name: "orchestrator_review", label: "Orchestrator Review", description: "Record execution progress or a review decision. The executor completes a running step only after verification; the last step hands the plan to the planner for review. The planner, in a paused plan or a review, calls resume to continue it, finish once everything is proven, or replan. Replanning returns to read-only mode and requires a new plan.", parameters: Type.Object({ action: Type.Union([Type.Literal("complete_step"), Type.Literal("replan"), Type.Literal("finish"), Type.Literal("resume")]), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
+    name: "orchestrator_review", label: "Orchestrator Review", defaultActive: false, description: "Record execution progress or a review decision. The executor completes a running step only after verification; the last step hands the plan to the planner for review. The planner, in a paused plan or a review, calls resume to continue it, finish once everything is proven, or replan. Replanning returns to read-only mode and requires a new plan.", parameters: Type.Object({ action: Type.Union([Type.Literal("complete_step"), Type.Literal("replan"), Type.Literal("finish"), Type.Literal("resume")]), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_review", (value, args) => reviewLine(args.action, args.stepId, value)),
     async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -488,6 +499,17 @@ export default function (pi: ExtensionAPI) {
       return { content: [{ type: "text", text: `${progress(plan)}\n\nEvidence: ${params.evidence}${dispatch.length && !review ? `\nAvailable dispatch tools: ${dispatch.join(", ")}.` : ""}${review ? "\nThe plan is now with the planner for review." : ""}${plan.phase === "plan" ? (config.autoApprove ? "\nRecord the revised plan with orchestrator_plan; it runs once recorded." : "\nReapproval is required before execution.") : ""}` }], details: structuredClone(plan) };
     },
   });
+  pi.registerTool({
+    name: "orchestrator_direct", label: "Orchestrator Direct", defaultActive: false, description: "Plan mode only: for one single task that needs the shell or edits (a review, running a command, a small fix), enable the session's full tools for this request only. They return to read-only when the request ends. Use orchestrator_plan instead for multi-step or risky work.", parameters: Type.Object({ reason: Type.String({ minLength: 1, maxLength: 500 }) }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      await ensureInitialized(ctx);
+      if (!enabled || executionApproved || approvedPlan()) throw new Error("orchestrator_direct is only for plan mode without an approved plan");
+      if (!config.autoApprove && (!ctx.hasUI || !(await ctx.ui.confirm("Allow direct execution for this request?", params.reason)))) throw new Error("Direct execution was not approved.");
+      direct = true; reconcileMode();
+      return { content: [{ type: "text", text: "Full tools are enabled for this request only and return to read-only when it ends. For multi-step or risky work record a plan with orchestrator_plan instead." }], details: {} };
+    },
+  });
+  pi.on("agent_settled", async () => { if (!direct) return; direct = false; reconcileMode(); });
   pi.registerCommand("orchestrator", {
     description: "Plan, approve, execute, review, or disable orchestrator mode",
     handler: async (args, ctx) => {
@@ -558,6 +580,6 @@ export default function (pi: ExtensionAPI) {
     },
   });
   // A session switch or reload removes every extension footer; the next show installs it again.
-  pi.on("session_start", (_event, ctx) => { lastSet = undefined; footerShown = false; fresh = false; loadConfig(ctx); const gen = ++generation; initialized = false; initializing = undefined; runtime = undefined; void ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => reportError(ctx, error)); });
+  pi.on("session_start", (_event, ctx) => { direct = false; lastSet = undefined; footerShown = false; fresh = false; loadConfig(ctx); const gen = ++generation; initialized = false; initializing = undefined; runtime = undefined; void ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => reportError(ctx, error)); });
   pi.on("session_shutdown", async (event, ctx) => { directOwners.clear(); directTracking.clear(); if (event.reason !== "reload") { generation++; await closeDurableRuntime(ctx, "pi-orchestrator"); runtime = undefined; initialized = false; initializing = undefined; } });
 }
