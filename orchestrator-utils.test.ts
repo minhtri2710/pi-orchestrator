@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { advancePlan, applyRow, approvePlan, availableDispatchTools, checklist, countTurn, parseRole, readConfig, rowValue, restoreTools, resumePlan, roleFor, suspendPlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
+import { advancePlan, applyRow, approvePlan, availableDispatchTools, checklist, countTurn, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, restoreTools, resumePlan, roleFor, suspendPlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
 
 function fixture(): import("./orchestrator-utils.ts").Plan {
   return { id: "p1", goal: "change", approved: true, phase: "execute" as const, createdAt: "now", steps: [
@@ -53,11 +53,27 @@ test("a review is due every N executor turns, and 0 never asks", () => {
   assert.equal(countTurn(plan, 0), false);
 });
 
-test("the checklist marks each step and disappears with the plan", () => {
+test("the checklist shows what is left within seven lines, and planLine says where the plan stands", () => {
   const plan = fixture();
   plan.steps[0].status = "done";
   plan.steps[1].status = "running";
-  assert.deepEqual(checklist(plan), ["Plan: change", "  \u2713 one: first", "  \u25cf two: second"]);
+  assert.deepEqual(checklist(plan), ["Plan · 1/2 done · change", "  \u25cf two: second"]);
+  assert.equal(planLine(plan), "1/2 done · \u25cf two");
+  plan.suspendedExecution = true;
+  assert.deepEqual(checklist(plan), ["Plan · 1/2 done · change · paused", "  \u25cf two: second"]);
+  assert.equal(planLine(plan), "1/2 done · \u25cf two · paused");
+  const long = { ...fixture(), goal: "g\nmore", steps: Array.from({ length: 12 }, (_, i) => ({ id: "s" + i, task: "a\n  b", status: i === 0 ? "running" as const : "pending" as const })) };
+  const shown = checklist(long)!;
+  assert.equal(shown.length, 7);
+  assert.deepEqual([shown[0], shown[1], shown[5], shown[6]], ["Plan · 0/12 done · g", "  \u25cf s0: a b", "  \u25cb s4: a b", "  \u22ee 7 more"]);
+  const reviewing = fixture();
+  for (const step of reviewing.steps) step.status = "done";
+  reviewing.phase = "review";
+  assert.equal(planLine(reviewing), "2/2 done · review");
+  assert.deepEqual(checklist(reviewing), ["Plan · 2/2 done · change"]);
+  assert.equal(recordedLine(fixture()), "Plan recorded · 2 steps · auto-approved · 0/2 done");
+  assert.equal(reviewLine("complete_step", "one", plan), "\u2713 one done · 1/2 done · \u25cf two · paused");
+  assert.equal(reviewLine("replan", undefined, plan), "Replan · back to the planner");
   plan.phase = "complete";
   assert.equal(checklist(plan), undefined);
   assert.equal(checklist(undefined), undefined);

@@ -75,11 +75,31 @@ export function phaseGuidance(value: Plan | undefined, executionApproved: boolea
   if (value?.suspendedExecution) return ["You are in Orchestrator PLAN phase with an approved plan paused by a new user message (read-only tools only).", "- Answer the user, or take note of what they add. Workers already dispatched keep running.", "- Call orchestrator_review(resume) to continue the plan unchanged, or orchestrator_plan to replace it."].join("\n");
   return ["You are in Orchestrator PLAN phase (read-only tools only).", "- A pure question or code explanation: answer directly, without orchestrator_plan.", "- A small, unambiguous follow-up: record a compact plan with one step.", "- A multi-step or risky change: inspect first, then call orchestrator_plan with files, verify, and replanIf."].join("\n");
 }
-/** One line per step for the live checklist above the editor; none once there is no plan to show. */
-export function checklist(value: Plan | undefined): string[] | undefined {
+const MARK = { done: "\u2713", running: "\u25cf", pending: "\u25cb", blocked: "\u2717" } as const;
+const doneOf = (value: Plan) => value.steps.filter((step) => step.status === "done").length;
+/** Where a plan stands in one phrase: `2/8 done · ● step-id`, with `paused` while the planner holds a running step and `review` once every step is done. */
+export function planLine(value: Plan): string {
+  const running = value.steps.find((step) => step.status === "running");
+  return [`${doneOf(value)}/${value.steps.length} done`, ...(running ? [`${MARK.running} ${running.id}`] : value.phase === "review" ? ["review"] : []), ...(running && value.suspendedExecution ? ["paused"] : [])].join(" · ");
+}
+/** The live checklist above the editor, at most `max` lines: a header with the progress, then the steps not yet done, one line each; none once there is no plan to show. */
+export function checklist(value: Plan | undefined, max = 7): string[] | undefined {
   if (!value || value.phase === "complete") return undefined;
-  const mark = { done: "\u2713", running: "\u25cf", pending: "\u25cb", blocked: "\u2717" } as const;
-  return [`Plan: ${value.goal}${value.suspendedExecution ? " (paused)" : ""}`, ...value.steps.map((step) => `  ${mark[step.status]} ${step.id}: ${step.task.split("\n")[0]}`)];
+  const left = value.steps.filter((step) => step.status !== "done").map((step) => `  ${MARK[step.status]} ${step.id}: ${step.task.replace(/\s+/g, " ")}`);
+  const room = max - 1;
+  return [`Plan · ${doneOf(value)}/${value.steps.length} done · ${value.goal.split("\n")[0]}${value.suspendedExecution ? " · paused" : ""}`, ...(left.length > room ? [...left.slice(0, room - 1), `  \u22ee ${left.length - room + 1} more`] : left)];
+}
+/** What a recorded plan is, in one line. */
+export function recordedLine(value: Plan): string {
+  return `Plan recorded · ${value.steps.length} step${value.steps.length === 1 ? "" : "s"} · ${value.approved ? "auto-approved" : "awaiting approval"} · ${doneOf(value)}/${value.steps.length} done`;
+}
+/** What an orchestrator_review call did, in one line. */
+export function reviewLine(action: string | undefined, stepId: string | undefined, value: Plan): string {
+  if (action === "complete_step") return `\u2713 ${stepId} done · ${planLine(value)}`;
+  if (action === "resume") return `Resumed · ${planLine(value)}`;
+  if (action === "replan") return "Replan · back to the planner";
+  if (action === "finish") return `Plan finished · ${planLine(value)}`;
+  return planLine(value);
 }
 
 export type Role = { model: string; thinking?: string };

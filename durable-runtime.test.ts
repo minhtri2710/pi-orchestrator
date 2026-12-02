@@ -50,7 +50,7 @@ test("the session runs on the planner while planning, the executor once approved
   const pi = {
     on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
     getAllTools: () => ["read", "grep", "find", "ls", "bash", "edit", "write", "orchestrator_plan", "orchestrator_review"].map((name) => ({ name })),
-    getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: () => {},
+    getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: () => {}, registerMessageRenderer: () => {},
     setModel: async (next: any) => { model = next; switched.push(`${next.provider}/${next.id}`); return next.id !== "gone"; },
     getThinkingLevel: () => thinking, setThinkingLevel: (level: string) => { thinking = level; }, getSettings: () => ({}),
   };
@@ -115,12 +115,13 @@ async function orchestratorHarness(config?: Config) {
   const { default: orchestrator } = await import("./index.ts");
   const commands: Record<string, any> = {}, tools: Record<string, any> = {}, handlers: Record<string, Function> = {};
   const models: Record<string, any> = { "s/own": { provider: "s", id: "own" }, "a/plan": { provider: "a", id: "plan" }, "b/run": { provider: "b", id: "run" } };
-  const state = { model: models["s/own"], notes: [] as string[], sent: [] as { content: string; deliverAs?: string }[], failing: new Set<string>(), widget: undefined as string[] | undefined, throwOnSwitch: false, confirm: async () => true, executeTool: async (..._args: any[]): Promise<any> => ({ result: { content: [], details: {} }, isError: false }) };
+  const renderers: Record<string, Function> = {};
+  const state = { model: models["s/own"], notes: [] as string[], sent: [] as { content: string; deliverAs?: string; details?: any }[], failing: new Set<string>(), widget: undefined as string[] | undefined, throwOnSwitch: false, confirm: async () => true, executeTool: async (..._args: any[]): Promise<any> => ({ result: { content: [], details: {} }, isError: false }) };
   let active = ["read", "bash", "edit", "ffgrep", "docs_lookup"];
   const pi = {
     on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
     getAllTools: () => ["read", "bash", "edit", "ffgrep", "docs_lookup", "orchestrator_plan", "orchestrator_review", "teamwork_workflow"].map((name) => ({ name, ...(name === "docs_lookup" ? { annotations: { readOnlyHint: true } } : {}) })),
-    getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: (message: any, options: any) => { state.sent.push({ content: message.content, deliverAs: options?.deliverAs }); },
+    getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: (message: any, options: any) => { state.sent.push({ content: message.content, deliverAs: options?.deliverAs, details: message.details }); }, registerMessageRenderer: (name: string, fn: Function) => { renderers[name] = fn; },
     setModel: async (next: any) => { if (state.throwOnSwitch) throw new Error("switch broke"); if (state.failing.has(`${next.provider}/${next.id}`)) return false; state.model = next; return true; },
     getThinkingLevel: () => "medium", setThinkingLevel: () => {},
   };
@@ -129,7 +130,7 @@ async function orchestratorHarness(config?: Config) {
     sessionManager: { getSessionId: () => sessionId, getSessionDir: () => dir },
     get tools() { return [{ name: "teamwork_workflow" }, { name: "swarm" }]; }, executeTool: (...args: any[]) => state.executeTool(...args),
     modelRegistry: { getAll: () => [], getProvider: () => undefined, find: (provider: string, id: string) => models[`${provider}/${id}`] },
-    ui: { notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: () => {}, setWidget: (_key: string, lines: string[] | undefined) => { state.widget = lines; }, setFooter: () => {} } }) as any;
+    ui: { notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: () => {}, setWidget: (_key: string, widget: any) => { state.widget = typeof widget === "function" ? widget().render(200) : widget; }, setFooter: () => {} } }) as any;
   const ctx = make();
   const run = (command: string, c = ctx) => commands.orchestrator.handler(command, c);
   const plan = (c = ctx) => tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }] }, undefined, undefined, c);
@@ -147,7 +148,7 @@ async function orchestratorHarness(config?: Config) {
   const start = async (c = ctx) => { handlers.session_start({}, c); };
   const close = async () => { await handlers.session_shutdown({ reason: "quit" }, ctx); };
   await start();
-  return { state, ctx, make, run, plan, review, blocked, direct, start, close, tools, handlers, active: () => active, setActive: (names: string[]) => { active = names; } };
+  return { state, ctx, make, run, plan, review, blocked, direct, start, close, tools, handlers, renderers, active: () => active, setActive: (names: string[]) => { active = names; } };
 }
 
 /** The phase section the orchestrator adds to the system prompt options. */
@@ -335,7 +336,7 @@ test("a user message pauses the executor without stopping its workers, and resum
     assert.deepEqual(stopped, []);
     assert.match(await guidance(h), /EXECUTE phase/);
     await h.review("complete_step", "one");
-    assert.deepEqual(h.state.widget, ["Plan: g", "  \u2713 one: do", "  \u2713 two: do".replace("two: do", "two: then").replace("\u2713", "\u25cf")]);
+    assert.deepEqual(h.state.widget, ["Plan · 1/2 done · g", "  \u25cf two: then"]);
   } finally { delete host[key]; await h.run("off"); await h.close(); }
   assert.equal(h.state.widget, undefined, "the checklist is cleared when the mode ends");
 });
@@ -368,6 +369,32 @@ test("a review request is not sent for a plan that was switched off while the pa
     await turn;
     assert.deepEqual(h.state.sent.filter((message) => message.content.startsWith("[plan review due]")), []);
   } finally { await h.close(); }
+});
+
+test("the plan's widget, messages and tool results are one line each and open to the whole plan", async () => {
+  const h = await orchestratorHarness({ autoApprove: true });
+  const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text, bold: (text: string) => text };
+  const keyHint = (_id: string, description: string) => description;
+  const lines = (component: any): string[] => component.render(200).map((line: string) => line.trim()).filter(Boolean);
+  const toolLines = (name: string, result: any, args: unknown, expanded: boolean, extra: object = {}) => lines(h.tools[name].renderResult(result, { expanded, isPartial: false }, theme, { isError: false, args, keyHint, ...extra }));
+  const messageLines = (message: any, expanded: boolean) => { const component = h.renderers["pi-orchestrator"]({ customType: "pi-orchestrator", ...message }, { expanded, outputPad: 1, keyHint }, theme); return component && lines(component); };
+  try {
+    const recorded = await h.plan();
+    assert.deepEqual(h.state.widget, ["Plan · 0/1 done · g", "  \u25cf one: do"]);
+    assert.deepEqual(toolLines("orchestrator_plan", recorded, {}, false), ["Plan recorded · 1 step · auto-approved · 0/1 done (to expand)"]);
+    assert.ok(toolLines("orchestrator_plan", recorded, {}, true).some((line: string) => line.includes("[running] do")), "expanded: the plan the model reads");
+    const started = h.state.sent[0];
+    assert.equal(started.details.title, "Executing plan · 0/1 done · \u25cf one");
+    assert.deepEqual(messageLines(started, false), ["\u25cf Executing plan · 0/1 done · \u25cf one (to expand)"]);
+    assert.ok(messageLines(started, true)!.some((line: string) => line.includes("Execute the approved plan only")));
+    assert.equal(messageLines({ content: "no title" }, false), undefined, "a message without a title keeps Pi's rendering");
+    assert.deepEqual(toolLines("orchestrator_review", { content: [{ type: "text", text: "There is no active plan" }] }, {}, false, { isError: true }), ["There is no active plan"]);
+    const done = await h.review("complete_step", "one");
+    assert.deepEqual(toolLines("orchestrator_review", done, { action: "complete_step", stepId: "one" }, false), ["\u2713 one done · 1/1 done · review (to expand)"]);
+    assert.equal(recorded.details.steps[0].status, "running", "a result keeps the plan as it was when the tool returned");
+    assert.equal(h.state.sent.at(-1)!.details.title, "Plan review · 1/1 done · review");
+    assert.deepEqual(h.state.widget, ["Plan · 1/1 done · g · paused"]);
+  } finally { await h.run("off"); await h.close(); }
 });
 
 test("teamwork workflows a plan dispatched are cancelled when it loses approval, or named when they cannot be", async () => {
