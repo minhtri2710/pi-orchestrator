@@ -31,7 +31,7 @@ test("teamwork and swarm publish the dispatch host and tool names orchestrator e
   }
 });
 
-test("teamwork and swarm results carry the ids orchestrator_dispatch records", async (t) => {
+test("teamwork and swarm results carry the ids orchestrator records", async (t) => {
   let teamwork: any, swarm: any, closeTeamwork: any, closeSwarm: any;
   try {
     teamwork = (await import("../pi-teamwork/index.ts")).default; swarm = (await import("../pi-swarm/index.ts")).default;
@@ -51,7 +51,7 @@ test("teamwork and swarm results carry the ids orchestrator_dispatch records", a
     assert.equal(updates[0]?.id, ended.details.workflowId, "the first update names the workflow the result ends");
     const added = await tools.swarm.execute("call", { action: "add", name: "Scout", brief: "b" }, undefined, undefined, ctx);
     assert.equal(typeof added.details.id, "string");
-    const status = await tools.swarm.execute("call", { action: "status" }, undefined, undefined, ctx);
+    const status = await tools.swarm_read.execute("call", { action: "status" }, undefined, undefined, ctx);
     assert.deepEqual(status.details.workers.map((worker: any) => worker.id), [added.details.id], "the id is the one the swarm host's cancel takes");
   } finally { await closeTeamwork(ctx, "pi-teamwork"); await closeSwarm(ctx, "pi-swarm"); }
 });

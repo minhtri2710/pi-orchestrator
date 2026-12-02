@@ -3,9 +3,9 @@ import test from "node:test";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { advancePlan, applyRow, approvePlan, availableDispatchTools, parseRole, readConfig, rowValue, restoreTools, roleFor, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
+import { advancePlan, applyRow, approvePlan, availableDispatchTools, checklist, countTurn, parseRole, readConfig, rowValue, restoreTools, resumePlan, roleFor, suspendPlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
 
-function fixture() {
+function fixture(): import("./orchestrator-utils.ts").Plan {
   return { id: "p1", goal: "change", approved: true, phase: "execute" as const, createdAt: "now", steps: [
     { id: "one", task: "first", status: "running" as const },
     { id: "two", task: "second", status: "pending" as const },
@@ -22,12 +22,45 @@ test("completed step advances one pending step and records review phase", () => 
 });
 
 test("re-approval resumes the existing running step without advancing another pending step", () => {
-  const plan: import("./orchestrator-utils.ts").Plan = fixture();
+  const plan = fixture();
   approvePlan(plan);
   approvePlan(plan);
   assert.deepEqual(plan.steps.map((step) => step.status), ["running", "pending"]);
   plan.phase = "complete";
   assert.throws(() => approvePlan(plan), /already complete/);
+});
+
+test("suspending keeps the steps, resume needs a paused approved plan with a running step, and replan clears the pause", () => {
+  const plan = fixture();
+  assert.throws(() => resumePlan(plan), /no paused plan/);
+  suspendPlan(plan, "review");
+  assert.deepEqual([plan.phase, plan.suspendedExecution, plan.steps.map((step) => step.status)], ["review", true, ["running", "pending"]]);
+  assert.deepEqual([resumePlan(plan).phase, plan.suspendedExecution], ["execute", false]);
+  suspendPlan(plan, "execute");
+  advancePlan(plan, "replan");
+  assert.equal(plan.suspendedExecution, false);
+  const done = fixture();
+  done.steps.forEach((step) => { step.status = "done"; });
+  suspendPlan(done, "review");
+  assert.throws(() => resumePlan(done), /No step is running/);
+});
+
+test("a review is due every N executor turns, and 0 never asks", () => {
+  const plan = fixture();
+  assert.deepEqual([countTurn(plan, 3), countTurn(plan, 3), countTurn(plan, 3)], [false, false, true]);
+  suspendPlan(plan, "review");
+  assert.equal(plan.execTurnsSinceReview, 0);
+  assert.equal(countTurn(plan, 0), false);
+});
+
+test("the checklist marks each step and disappears with the plan", () => {
+  const plan = fixture();
+  plan.steps[0].status = "done";
+  plan.steps[1].status = "running";
+  assert.deepEqual(checklist(plan), ["Plan: change", "  \u2713 one: first", "  \u25cf two: second"]);
+  plan.phase = "complete";
+  assert.equal(checklist(plan), undefined);
+  assert.equal(checklist(undefined), undefined);
 });
 
 test("invalid step transitions and premature finish fail closed", () => {
@@ -52,15 +85,12 @@ test("replan clears approval and resets unfinished steps", () => {
   assert.deepEqual(updated.steps.map((step) => step.status), ["done", "pending"]);
 });
 
-test("re-approving a plan in review phase preserves review and allows finish", () => {
+test("approvePlan refuses a plan whose steps are all done", () => {
   const plan: import("./orchestrator-utils.ts").Plan = fixture();
   advancePlan(plan, "complete_step", "one");
   advancePlan(plan, "complete_step", "two");
   assert.equal(plan.phase, "review");
-  plan.approved = false;
-  approvePlan(plan);
-  assert.equal(plan.phase, "review");
-  assert.equal(plan.approved, true);
+  assert.throws(() => approvePlan(plan), /Every step is done/);
   assert.equal(advancePlan(plan, "finish").phase, "complete");
 });
 
