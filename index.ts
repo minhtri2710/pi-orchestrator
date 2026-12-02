@@ -37,15 +37,18 @@ function progress(value: Plan) {
   return `Plan ${value.id} · ${planLine(value)}${at < 0 ? "" : `\n\nRunning step:\n${stepText(value.steps[at], at)}`}`;
 }
 
+/** Model and worker text reaches the terminal here: no escape sequence of it may run, and its lines stay lines. */
+const plain = (text: string) => text.split("\n").map(replaceControlCharacters).join("\n");
+
 /** A tool result that shows one line from its details (a snapshot of the plan) and opens to the whole plan and the text the model reads; an error, a partial or a result without a plan shows that text as is. */
 function planResult(label: string, line: (value: Plan, args: { action?: string; stepId?: string }) => string) {
   return (result: { content: { type: string; text?: string }[]; details?: unknown }, options: { expanded: boolean; isPartial: boolean }, theme: { fg(color: any, text: string): string; bold(text: string): string }, context: { isError: boolean; args: unknown; keyHint(id: string, description: string): string }) => {
-    const text = result.content.map((part) => part.type === "text" ? part.text ?? "" : "").join("\n");
+    const text = plain(result.content.map((part) => part.type === "text" ? part.text ?? "" : "").join("\n"));
     const value = result.details as Plan | undefined;
     if (options.isPartial || !value?.steps) return new Text(`${theme.fg("toolTitle", theme.bold(label))} ${context.isError ? theme.fg("error", text) : text}`, 0, 0);
     const args = (context.args ?? {}) as { action?: string; stepId?: string };
-    const head = theme.fg(args.action === "replan" ? "warning" : args.action === "complete_step" || args.action === "finish" ? "success" : "accent", line(value, args));
-    return new Text(options.expanded ? `${head}\n${planText(value)}\n\n${text}` : `${head} ${theme.fg("dim", `(${context.keyHint("app.tools.expand", "to expand")})`)}`, 0, 0);
+    const head = theme.fg(args.action === "replan" ? "warning" : args.action === "complete_step" || args.action === "finish" ? "success" : "accent", plain(line(value, args)));
+    return new Text(options.expanded ? `${head}\n${plain(planText(value))}\n\n${text}` : `${head} ${theme.fg("dim", `(${context.keyHint("app.tools.expand", "to expand")})`)}`, 0, 0);
   };
 }
 
@@ -276,10 +279,11 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  /** Records a workflow or worker a dispatch started; one starting after its plan lost approval is cancelled at once. */
+  /** Records a workflow or worker a dispatch started; one starting after its plan lost approval (not one paused) is cancelled at once. */
   async function recordDispatched(ctx: ExtensionContext, owner: Plan, id: string, field: Dispatched = "dispatched") {
     if (owner[field]?.includes(id)) return;
-    if (plan !== owner || !enabled || !executionApproved) { await cancelDispatched(ctx, field, [id]); return; }
+    // A pause (a user message, a review) keeps what the plan dispatched, so one landing meanwhile is recorded too.
+    if (plan !== owner || !enabled || !(executionApproved || (owner.approved && owner.suspendedExecution))) { await cancelDispatched(ctx, field, [id]); return; }
     owner[field] = [...(owner[field] ?? []), id];
     await saveState();
   }
@@ -316,6 +320,8 @@ export default function (pi: ExtensionAPI) {
     // Without auto-approval, approval does not outlive the runtime, so neither does the executor model: planning resumes on the planner or the session's model.
     // With auto-approval nobody would grant it again, so a plan approved before keeps it and resumes at its running step.
     loadConfig(ctx);
+    // Without auto-approval nobody grants approval again on its own, a paused plan included: it needs /orchestrator approve, so the planner cannot resume it and its workers stop below.
+    if (plan && !config.autoApprove) { plan.approved = false; plan.suspendedExecution = false; }
     // A paused plan stays paused: only orchestrator_review(resume) or /orchestrator approve restarts it.
     executionApproved = Boolean(enabled && config.autoApprove && plan?.approved && plan.phase !== "complete" && !plan.suspendedExecution);
     initialized = true;
@@ -439,9 +445,9 @@ export default function (pi: ExtensionAPI) {
   });
   // The model reads `content`; the screen shows the title, and the whole plan once expanded. A message without a title keeps Pi's own rendering.
   pi.registerMessageRenderer<{ title?: string }>("pi-orchestrator", (message, { expanded, outputPad, keyHint }, theme) => {
-    const title = message.details?.title;
+    const title = message.details?.title && plain(message.details.title);
     if (!title) return undefined;
-    const body = typeof message.content === "string" ? message.content : message.content.map((part) => part.type === "text" ? part.text : "").join("\n");
+    const body = plain(typeof message.content === "string" ? message.content : message.content.map((part) => part.type === "text" ? part.text : "").join("\n"));
     const box = new Box(outputPad, 1, (value) => theme.bg("customMessageBg", value));
     box.addChild(new Text(expanded ? `${theme.fg("accent", "●")} ${title}\n${body}` : `${theme.fg("accent", "●")} ${title} ${theme.fg("dim", `(${keyHint("app.tools.expand", "to expand")})`)}`, 0, 0));
     return box;

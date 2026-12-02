@@ -341,6 +341,48 @@ test("a user message pauses the executor without stopping its workers, and resum
   assert.equal(h.state.widget, undefined, "the checklist is cleared when the mode ends");
 });
 
+test("without auto-approval a restart revokes a paused plan: the planner cannot resume it and its workers stop", async () => {
+  const h = await orchestratorHarness({ autoApprove: false, planner: { model: "a/plan" }, executor: { model: "b/run" } });
+  const key = Symbol.for("pi-swarm.host"), host = globalThis as Record<symbol, unknown>;
+  const stopped: string[][] = [];
+  try {
+    host[key] = { version: 1, cancel: async (_ctx: unknown, ids: readonly string[]) => { stopped.push([...ids]); } };
+    h.state.executeTool = async () => ({ result: { content: [], details: { ids: ["wk1"] } }, isError: false });
+    await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }, { id: "two", task: "then" }] }, undefined, undefined, h.ctx);
+    await h.run("approve");
+    await h.direct("swarm", { action: "add", name: "w", brief: "b" });
+    await h.handlers.input({ source: "interactive", text: "how far along?" }, h.ctx);
+    assert.deepEqual(stopped, [], "the pause keeps the worker");
+    await h.start();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(await h.blocked(), true);
+    await assert.rejects(h.review("resume"), /no active plan|no paused plan|There is no/i);
+    assert.deepEqual(stopped, [["wk1"]], "the restart stops what the plan dispatched");
+  } finally { delete host[key]; await h.run("off"); await h.close(); }
+});
+
+test("a worker whose dispatch finishes after a user message paused the plan is still recorded, and stops with the plan", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, planner: { model: "a/plan" }, executor: { model: "b/run" } });
+  const key = Symbol.for("pi-swarm.host"), host = globalThis as Record<symbol, unknown>;
+  const stopped: string[][] = [];
+  try {
+    host[key] = { version: 1, cancel: async (_ctx: unknown, ids: readonly string[]) => { stopped.push([...ids]); } };
+    await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }, { id: "two", task: "then" }] }, undefined, undefined, h.ctx);
+    // The user writes while the swarm call is still running: the plan pauses before its result is recorded.
+    h.state.executeTool = async () => {
+      await h.handlers.input({ source: "interactive", text: "how far along?" }, h.ctx);
+      return { result: { content: [], details: { ids: ["wk1"] } }, isError: false };
+    };
+    await h.direct("swarm", { action: "add", name: "w", brief: "b" });
+    assert.deepEqual(stopped, [], "a pause does not cancel a worker that was dispatched before it");
+    await h.review("resume");
+    await h.review("complete_step", "one");
+    await h.review("complete_step", "two");
+    await h.review("finish");
+    assert.deepEqual(stopped, [["wk1"]], "it was recorded, so finishing the plan stops it");
+  } finally { delete host[key]; await h.run("off"); await h.close(); }
+});
+
 test("a review is due after the configured number of executor turns, and resume starts the count again", async () => {
   const h = await orchestratorHarness({ autoApprove: true, planner: { model: "a/plan" }, executor: { model: "b/run" }, reviewEveryTurns: 2 });
   try {
