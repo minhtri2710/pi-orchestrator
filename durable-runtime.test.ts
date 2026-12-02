@@ -414,6 +414,34 @@ test("/orchestrator status shows the checklist, and approval still shows the who
   } finally { await h.run("off"); await h.close(); }
 });
 
+test("a result carries the running step, not the whole plan; the messages that hand the plan over and resume still carry it", async () => {
+  const h = await orchestratorHarness({ autoApprove: true });
+  const text = (result: any) => result.content[0].text as string;
+  const steps = [{ id: "one", task: "alpha-task" }, { id: "two", task: "beta-task", files: ["b.ts"], verify: ["npm test"] }, { id: "three", task: "gamma-task" }];
+  try {
+    const recorded = text(await h.tools.orchestrator_plan.execute("t", { goal: "g", steps }, undefined, undefined, h.ctx));
+    assert.match(recorded, /Auto-approved/);
+    assert.doesNotMatch(recorded, /alpha-task|beta-task|gamma-task/, "the plan the model just wrote is not sent back");
+    for (const task of ["alpha-task", "beta-task", "gamma-task"]) assert.match(h.state.sent[0].content, new RegExp(task), "the message that starts execution has the whole plan");
+    const second = text(await h.review("complete_step", "one"));
+    assert.match(second, /Running step:\n2\. \[running\] beta-task \(files: b\.ts\) Verify: npm test/);
+    assert.doesNotMatch(second, /alpha-task|gamma-task/, "neither the finished step nor the ones to come");
+    // A user message pauses the plan; resume hands it back to the executor, possibly long after the execution message.
+    await h.handlers.input({ source: "interactive", text: "wait" }, h.ctx);
+    const resumed = text(await h.review("resume"));
+    for (const task of ["alpha-task", "beta-task", "gamma-task"]) assert.match(resumed, new RegExp(task), "resume hands the plan back whole");
+    const third = text(await h.review("complete_step", "two"));
+    assert.match(third, /3\. \[running\] gamma-task/);
+    assert.doesNotMatch(third, /alpha-task|beta-task/);
+    const last = text(await h.review("complete_step", "three"));
+    assert.doesNotMatch(last, /alpha-task|beta-task|gamma-task/);
+    assert.match(last, /with the planner for review/);
+    const review = h.state.sent.at(-1)!.content;
+    assert.match(review, /^\[plan review\]/);
+    for (const task of ["alpha-task", "beta-task", "gamma-task"]) assert.match(review, new RegExp(task), "the review message has the whole plan");
+  } finally { await h.run("off"); await h.close(); }
+});
+
 test("teamwork workflows a plan dispatched are cancelled when it loses approval, or named when they cannot be", async () => {
   const h = await orchestratorHarness();
   const key = Symbol.for("pi-teamwork.host"), host = globalThis as Record<symbol, unknown>;
