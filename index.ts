@@ -471,7 +471,7 @@ export default function (pi: ExtensionAPI) {
     handler: async (args, ctx) => {
       await ensureInitialized(ctx);
       const action = args.trim() || "status";
-      if (action === "status") { ctx.ui.notify(plan ? `${enabled ? plan.phase.toUpperCase() : "DISABLED"} · ${executionApproved ? "approved" : "approval required"}\n${planText(plan)}` : enabled ? "Plan mode enabled; no plan yet." : "Orchestrator disabled.", "info"); return; }
+      if (action === "status") { ctx.ui.notify(plan ? `${enabled ? plan.phase.toUpperCase() : "DISABLED"} · ${executionApproved ? "approved" : "approval required"}\n${(checklist(plan) ?? [`Plan · ${planLine(plan)}`]).join("\n")}` : enabled ? "Plan mode enabled; no plan yet." : "Orchestrator disabled.", "info"); return; }
       if (action === "off") { await setEnabled(false, ctx); ctx.ui.notify("Orchestrator disabled; previous tool selection restored.", "info"); return; }
       if (action === "approve") {
         if (!plan || !enabled) { ctx.ui.notify("Enable orchestrator mode and create a plan first.", "warning"); return; }

@@ -397,6 +397,23 @@ test("the plan's widget, messages and tool results are one line each and open to
   } finally { await h.run("off"); await h.close(); }
 });
 
+test("/orchestrator status shows the checklist, and approval still shows the whole plan", async () => {
+  const h = await orchestratorHarness({ autoApprove: false });
+  const confirmed: string[] = [];
+  try {
+    await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do", files: ["a.ts"], verify: ["npm test"], replanIf: ["it breaks"] }, { id: "two", task: "then" }] }, undefined, undefined, h.ctx);
+    await h.run("status");
+    const shown = h.state.notes.at(-1)!;
+    assert.match(shown, /^PLAN · approval required\nPlan · 0\/2 done · g\n  \u25cb one: do\n  \u25cb two: then$/);
+    assert.doesNotMatch(shown, /npm test|a\.ts|it breaks/, "status leaves out what the approval dialog shows");
+    const ctx = { ...h.ctx, ui: { ...h.ctx.ui, confirm: (_title: string, body: string) => { confirmed.push(body); return Promise.resolve(false); } } };
+    await h.run("approve", ctx);
+    assert.match(confirmed[0], /Verify: npm test/);
+    assert.match(confirmed[0], /\(files: a\.ts\)/);
+    assert.match(confirmed[0], /Replan if: it breaks/);
+  } finally { await h.run("off"); await h.close(); }
+});
+
 test("teamwork workflows a plan dispatched are cancelled when it loses approval, or named when they cannot be", async () => {
   const h = await orchestratorHarness();
   const key = Symbol.for("pi-teamwork.host"), host = globalThis as Record<symbol, unknown>;
