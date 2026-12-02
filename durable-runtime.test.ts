@@ -344,16 +344,30 @@ test("a review is due after the configured number of executor turns, and resume 
   const h = await orchestratorHarness({ autoApprove: true, planner: { model: "a/plan" }, executor: { model: "b/run" }, reviewEveryTurns: 2 });
   try {
     await h.plan();
-    await h.handlers.turn_end({}, h.ctx);
-    assert.equal(h.state.model.id, "run");
-    await h.handlers.turn_end({}, h.ctx);
+    const done = { outcome: "completed" };
+    await h.handlers.turn_end({ outcome: "aborted" }, h.ctx);
+    await h.handlers.turn_end({ outcome: "error" }, h.ctx);
+    await h.handlers.turn_end(done, h.ctx);
+    assert.equal(h.state.model.id, "run", "aborted and failed turns were not counted");
+    await h.handlers.turn_end(done, h.ctx);
     assert.equal(h.state.model.id, "plan");
     assert.match(h.state.sent.at(-1)!.content, /^\[plan review due\]/);
     assert.match(await guidance(h), /REVIEW phase/);
     await h.review("resume");
-    await h.handlers.turn_end({}, h.ctx);
+    await h.handlers.turn_end(done, h.ctx);
     assert.equal(h.state.model.id, "run");
   } finally { await h.run("off"); await h.close(); }
+});
+
+test("a review request is not sent for a plan that was switched off while the pause ran", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, planner: { model: "a/plan" }, executor: { model: "b/run" }, reviewEveryTurns: 1 });
+  try {
+    await h.plan();
+    const turn = h.handlers.turn_end({ outcome: "completed" }, h.ctx);
+    await h.run("off");
+    await turn;
+    assert.deepEqual(h.state.sent.filter((message) => message.content.startsWith("[plan review due]")), []);
+  } finally { await h.close(); }
 });
 
 test("teamwork workflows a plan dispatched are cancelled when it loses approval, or named when they cannot be", async () => {
@@ -453,11 +467,14 @@ test("direct teamwork_workflow and swarm calls during an approved plan are cance
     await h.handlers.tool_result({ type: "tool_result", toolCallId: "c2", toolName: "swarm", input: { action: "add" }, content: [], details: { ids: ["direct-wk1"] }, isError: false }, h.ctx);
     await h.handlers.tool_result({ type: "tool_result", toolCallId: "c3", toolName: "swarm", input: { action: "add" }, content: [], details: { ids: ["direct-wk2"] }, isError: false }, h.ctx);
     await h.handlers.tool_result({ type: "tool_result", toolCallId: "c4", toolName: "swarm", input: { action: "stop" }, content: [], details: { worker: "direct-wk2" }, isError: false }, h.ctx);
+    // teamwork_send starts a workflow like teamwork_workflow does, so its id is recorded too.
+    h.handlers.tool_execution_update({ type: "tool_execution_update", toolCallId: "c6", toolName: "teamwork_send", args: {}, partialResult: { details: { id: "send-w1" } } }, h.ctx);
+    await h.handlers.tool_result({ type: "tool_result", toolCallId: "c6", toolName: "teamwork_send", input: {}, content: [], details: {}, isError: true }, h.ctx);
     // A direct swarm add that started while approved and finished after /orchestrator off is cancelled immediately.
     h.handlers.tool_execution_start({ type: "tool_execution_start", toolCallId: "c5", toolName: "swarm", args: { action: "add" } }, h.ctx);
     await h.run("off");
     await h.handlers.tool_result({ type: "tool_result", toolCallId: "c5", toolName: "swarm", input: { action: "add" }, content: [], details: { ids: ["racing-wk"] }, isError: false }, h.ctx);
-    assert.deepEqual(cancelledTw, [["direct-w1"]]);
+    assert.deepEqual(cancelledTw, [["direct-w1", "send-w1"]]);
     assert.deepEqual(cancelledSw, [["direct-wk1"], ["racing-wk"]]);
   } finally { delete host[twKey]; delete host[swKey]; await h.close(); }
 });
