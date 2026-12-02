@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { advancePlan, applyRow, approvePlan, availableDispatchTools, checklist, countTurn, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, restoreTools, resumePlan, roleFor, suspendPlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
+import { advancePlan, applyRow, approvePlan, availableDispatchTools, brief, checklist, statusMarkdown, countTurn, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, restoreTools, resumePlan, roleFor, suspendPlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
 
 function fixture(): import("./orchestrator-utils.ts").Plan {
   return { id: "p1", goal: "change", approved: true, phase: "execute" as const, createdAt: "now", steps: [
@@ -65,7 +65,7 @@ test("the checklist shows what is left within seven lines, and planLine says whe
   const long = { ...fixture(), goal: "g\nmore", steps: Array.from({ length: 12 }, (_, i) => ({ id: "s" + i, task: "a\n  b", status: i === 0 ? "running" as const : "pending" as const })) };
   const shown = checklist(long)!;
   assert.equal(shown.length, 7);
-  assert.deepEqual([shown[0], shown[1], shown[5], shown[6]], ["Plan · 0/12 done · g", "  \u25cf s0: a b", "  \u25cb s4: a b", "  \u22ee 7 more"]);
+  assert.deepEqual([shown[0], shown[1], shown[5], shown[6]], ["Plan · 0/12 done · g", "  \u25cf s0: a", "  \u25cb s4: a", "  \u22ee 7 more"]);
   const reviewing = fixture();
   for (const step of reviewing.steps) step.status = "done";
   reviewing.phase = "review";
@@ -77,6 +77,18 @@ test("the checklist shows what is left within seven lines, and planLine says whe
   plan.phase = "complete";
   assert.equal(checklist(plan), undefined);
   assert.equal(checklist(undefined), undefined);
+});
+
+test("brief keeps one short sentence, and the status is markdown with one item per step", () => {
+  assert.equal(brief("First part. Second part, which is long."), "First part.");
+  assert.equal(brief("\n  spaced   out\nsecond line"), "spaced out");
+  assert.equal(brief("x".repeat(100), 10), "x".repeat(9) + "\u2026");
+  assert.equal(brief("v1.2 is out"), "v1.2 is out");
+  const plan = fixture();
+  plan.steps[0].status = "done";
+  plan.steps[1].status = "running";
+  assert.equal(statusMarkdown(plan, "EXECUTE · approved"), ["**EXECUTE · approved** · 1/2 done", "", "> change", "", "- \u2713 ~~**one**~~ first", "- \u25cf **two** second"].join("\n"));
+  assert.deepEqual(checklist(plan, 7, (kind, line) => `<${kind}>${line}`), ["<header>Plan · 1/2 done · change", "<running>  \u25cf two: second"]);
 });
 
 test("invalid step transitions and premature finish fail closed", () => {

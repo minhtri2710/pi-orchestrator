@@ -1,11 +1,11 @@
 import { join } from "node:path";
 import { Type } from "typebox";
-import { DynamicBorder, FooterComponent, getAgentDir, getSelectListTheme, getSettingsListTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Box, fuzzyFilter, getKeybindings, Input, replaceControlCharacters, SelectList, SettingsList, Text, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
+import { DynamicBorder, FooterComponent, getAgentDir, getMarkdownTheme, getSelectListTheme, getSettingsListTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Box, Container, fuzzyFilter, getKeybindings, Input, Markdown, replaceControlCharacters, SelectList, SettingsList, Text, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc } from "@earendil-works/pi-durable";
-import { advancePlan, applyRow, approvePlan, availableDispatchTools, hasOpenStep, CONFIG_FILE, checklist, countTurn, planLine, recordedLine, reviewLine, MODEL_ROWS, parseRole, phaseGuidance, readConfig, restoreTools, resumePlan, REVIEW_EVERY_TURNS, roleFor, rowValue, suspendPlan, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
+import { advancePlan, applyRow, approvePlan, availableDispatchTools, hasOpenStep, CONFIG_FILE, checklist, countTurn, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, parseRole, phaseGuidance, readConfig, restoreTools, resumePlan, REVIEW_EVERY_TURNS, roleFor, rowValue, suspendPlan, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
 import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime, type DurableRuntime } from "./durable-runtime.ts";
 
 const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review"];
@@ -42,8 +42,9 @@ function planResult(line: (value: Plan, args: { action?: string; stepId?: string
   return (result: { content: { type: string; text?: string }[]; details?: unknown }, options: { expanded: boolean; isPartial: boolean }, theme: { fg(color: any, text: string): string }, context: { isError: boolean; args: unknown; keyHint(id: string, description: string): string }) => {
     const text = result.content.map((part) => part.type === "text" ? part.text ?? "" : "").join("\n");
     const value = result.details as Plan | undefined;
-    if (options.isPartial || context.isError || !value?.steps) return new Text(text, 0, 0);
-    const head = theme.fg("accent", line(value, (context.args ?? {}) as { action?: string; stepId?: string }));
+    if (options.isPartial || !value?.steps) return new Text(context.isError ? theme.fg("error", text) : text, 0, 0);
+    const args = (context.args ?? {}) as { action?: string; stepId?: string };
+    const head = theme.fg(args.action === "replan" ? "warning" : args.action === "complete_step" || args.action === "finish" ? "success" : "accent", line(value, args));
     return new Text(options.expanded ? `${head}\n${planText(value)}\n\n${text}` : `${head} ${theme.fg("dim", `(${context.keyHint("app.tools.expand", "to expand")})`)}`, 0, 0);
   };
 }
@@ -202,8 +203,13 @@ export default function (pi: ExtensionAPI) {
     if (!ctx.hasUI) return;
     ctx.ui.setStatus("pi-orchestrator", undefined);
     // One screen row per line: a wrapped line would push the checklist off a narrow screen.
-    const steps = enabled ? checklist(plan)?.map((line) => replaceControlCharacters(line)) : undefined;
-    ctx.ui.setWidget("pi-orchestrator-steps", steps ? () => ({ render: (width: number) => steps.map((line) => truncateToWidth(line, width, "…")), invalidate() {} }) : undefined, { placement: "aboveEditor" });
+    // A snapshot, painted with the theme the widget is built with.
+    const shown = enabled && checklist(plan) ? structuredClone(plan) : undefined;
+    const COLOR: Record<PaintKind, string> = { header: "accent", more: "dim", done: "success", running: "accent", pending: "muted", blocked: "error" };
+    ctx.ui.setWidget("pi-orchestrator-steps", shown ? (_tui, theme) => {
+      const lines = checklist(shown, 7, (kind, line) => { const text = theme.fg(COLOR[kind] as "accent", replaceControlCharacters(line)); return kind === "header" ? theme.bold(text) : text; })!;
+      return { render: (width: number) => lines.map((line) => truncateToWidth(line, width, "…")), invalidate() {} };
+    } : undefined, { placement: "aboveEditor" });
     if (!enabled) { if (footerShown) { footerShown = false; ctx.ui.setFooter(undefined); } return; }
     // Installed once: Pi renders the footer every frame, and each render reads the phase and model anew.
     if (footerShown) return;
@@ -429,8 +435,16 @@ export default function (pi: ExtensionAPI) {
     box.addChild(new Text(expanded ? `${theme.fg("accent", "●")} ${title}\n${body}` : `${theme.fg("accent", "●")} ${title} ${theme.fg("dim", `(${keyHint("app.tools.expand", "to expand")})`)}`, 0, 0));
     return box;
   });
+  // The tool row shows only its result's summary line: the call's arguments would repeat the plan and the evidence.
+  pi.registerEntryRenderer<{ markdown?: string }>("pi-orchestrator-status", (entry, _options, theme) => {
+    if (!entry.data?.markdown) return undefined;
+    const box = new Box(1, 1, (value) => theme.bg("customMessageBg", value));
+    box.addChild(new Markdown(entry.data.markdown, 0, 0, getMarkdownTheme()));
+    return box;
+  });
   pi.registerTool({
     name: "orchestrator_plan", label: "Orchestrator Plan", description: "Record a concrete plan. With auto-approval on (the default), it is approved at once and execution tools are enabled on the executor model; with it off, the user must approve it through /orchestrator approve before write tools are enabled.", parameters: PlanSchema,
+    renderCall: () => new Container(),
     renderResult: planResult((value) => recordedLine(value)),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       validatePlanSteps(params.steps);
@@ -446,6 +460,7 @@ export default function (pi: ExtensionAPI) {
   });
   pi.registerTool({
     name: "orchestrator_review", label: "Orchestrator Review", description: "Record execution progress or a review decision. The executor completes a running step only after verification; the last step hands the plan to the planner for review. The planner, in a paused plan or a review, calls resume to continue it, finish once everything is proven, or replan. Replanning returns to read-only mode and requires a new plan.", parameters: Type.Object({ action: Type.Union([Type.Literal("complete_step"), Type.Literal("replan"), Type.Literal("finish"), Type.Literal("resume")]), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
+    renderCall: () => new Container(),
     renderResult: planResult((value, args) => reviewLine(args.action, args.stepId, value)),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       await ensureInitialized(ctx);
@@ -478,7 +493,13 @@ export default function (pi: ExtensionAPI) {
     handler: async (args, ctx) => {
       await ensureInitialized(ctx);
       const action = args.trim() || "status";
-      if (action === "status") { ctx.ui.notify(plan ? `${enabled ? plan.phase.toUpperCase() : "DISABLED"} · ${executionApproved ? "approved" : "approval required"}\n${(checklist(plan) ?? [`Plan · ${planLine(plan)}`]).join("\n")}` : enabled ? "Plan mode enabled; no plan yet." : "Orchestrator disabled.", "info"); return; }
+      if (action === "status") {
+        const label = plan ? `${enabled ? plan.phase.toUpperCase() : "DISABLED"} · ${executionApproved ? "approved" : "approval required"}` : "";
+        // The TUI draws the plan as markdown in the transcript; other modes get the plain checklist.
+        if (plan && ctx.mode === "tui") { pi.appendEntry("pi-orchestrator-status", { markdown: statusMarkdown(plan, label).split("\n").map(replaceControlCharacters).join("\n") }); return; }
+        ctx.ui.notify(plan ? `${label}\n${(checklist(plan) ?? [`Plan · ${planLine(plan)}`]).join("\n")}` : enabled ? "Plan mode enabled; no plan yet." : "Orchestrator disabled.", "info");
+        return;
+      }
       if (action === "off") { await setEnabled(false, ctx); ctx.ui.notify("Orchestrator disabled; previous tool selection restored.", "info"); return; }
       if (action === "approve") {
         if (!plan || !enabled) { ctx.ui.notify("Enable orchestrator mode and create a plan first.", "warning"); return; }

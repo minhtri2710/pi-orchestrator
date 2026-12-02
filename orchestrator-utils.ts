@@ -82,12 +82,25 @@ export function planLine(value: Plan): string {
   const running = value.steps.find((step) => step.status === "running");
   return [`${doneOf(value)}/${value.steps.length} done`, ...(running ? [`${MARK.running} ${running.id}`] : value.phase === "review" ? ["review"] : []), ...(running && value.suspendedExecution ? ["paused"] : [])].join(" · ");
 }
-/** The live checklist above the editor, at most `max` lines: a header with the progress, then the steps not yet done, one line each; none once there is no plan to show. */
-export function checklist(value: Plan | undefined, max = 7): string[] | undefined {
+/** A goal or task in one short line: its first line, up to the first sentence end, cut with an ellipsis past `max` characters. */
+export function brief(text: string, max = 60): string {
+  const flat = (text.split("\n").find((line) => line.trim()) ?? "").replace(/\s+/g, " ").trim();
+  const end = flat.search(/[.!?](\s|$)/);
+  const first = end < 0 ? flat : flat.slice(0, end + 1);
+  return first.length > max ? `${first.slice(0, max - 1).trimEnd()}\u2026` : first;
+}
+export type PaintKind = "header" | "more" | Step["status"];
+/** The live checklist above the editor, at most `max` lines: a header with the progress, then the steps not yet done, one line each; none once there is no plan to show. `paint` colors each line by its kind. */
+export function checklist(value: Plan | undefined, max = 7, paint: (kind: PaintKind, line: string) => string = (_kind, line) => line): string[] | undefined {
   if (!value || value.phase === "complete") return undefined;
-  const left = value.steps.filter((step) => step.status !== "done").map((step) => `  ${MARK[step.status]} ${step.id}: ${step.task.replace(/\s+/g, " ")}`);
+  const left = value.steps.filter((step) => step.status !== "done").map((step) => paint(step.status, `  ${MARK[step.status]} ${step.id}: ${brief(step.task)}`));
   const room = max - 1;
-  return [`Plan · ${doneOf(value)}/${value.steps.length} done · ${value.goal.split("\n")[0]}${value.suspendedExecution ? " · paused" : ""}`, ...(left.length > room ? [...left.slice(0, room - 1), `  \u22ee ${left.length - room + 1} more`] : left)];
+  return [paint("header", `Plan · ${doneOf(value)}/${value.steps.length} done · ${brief(value.goal, 80)}${value.suspendedExecution ? " · paused" : ""}`), ...(left.length > room ? [...left.slice(0, room - 1), paint("more", `  \u22ee ${left.length - room + 1} more`)] : left)];
+}
+/** `/orchestrator status` as markdown: the phase and progress, the goal, and one list item per step. */
+export function statusMarkdown(value: Plan, label: string): string {
+  const step = (item: Step) => `- ${MARK[item.status]} ${item.status === "done" ? `~~**${item.id}**~~` : `**${item.id}**`} ${brief(item.task, 90)}`;
+  return [`**${label}** · ${doneOf(value)}/${value.steps.length} done${value.suspendedExecution ? " · paused" : ""}`, "", `> ${brief(value.goal, 120)}`, "", ...value.steps.map(step)].join("\n");
 }
 /** What a recorded plan is, in one line. */
 export function recordedLine(value: Plan): string {

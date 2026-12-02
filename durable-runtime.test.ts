@@ -50,7 +50,7 @@ test("the session runs on the planner while planning, the executor once approved
   const pi = {
     on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
     getAllTools: () => ["read", "grep", "find", "ls", "bash", "edit", "write", "orchestrator_plan", "orchestrator_review"].map((name) => ({ name })),
-    getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: () => {}, registerMessageRenderer: () => {},
+    getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: () => {}, registerMessageRenderer: () => {}, registerEntryRenderer: () => {}, appendEntry: () => {},
     setModel: async (next: any) => { model = next; switched.push(`${next.provider}/${next.id}`); return next.id !== "gone"; },
     getThinkingLevel: () => thinking, setThinkingLevel: (level: string) => { thinking = level; }, getSettings: () => ({}),
   };
@@ -116,12 +116,12 @@ async function orchestratorHarness(config?: Config) {
   const commands: Record<string, any> = {}, tools: Record<string, any> = {}, handlers: Record<string, Function> = {};
   const models: Record<string, any> = { "s/own": { provider: "s", id: "own" }, "a/plan": { provider: "a", id: "plan" }, "b/run": { provider: "b", id: "run" } };
   const renderers: Record<string, Function> = {};
-  const state = { model: models["s/own"], notes: [] as string[], sent: [] as { content: string; deliverAs?: string; details?: any }[], failing: new Set<string>(), widget: undefined as string[] | undefined, throwOnSwitch: false, confirm: async () => true, executeTool: async (..._args: any[]): Promise<any> => ({ result: { content: [], details: {} }, isError: false }) };
+  const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; details?: any }[], failing: new Set<string>(), widget: undefined as string[] | undefined, throwOnSwitch: false, confirm: async () => true, executeTool: async (..._args: any[]): Promise<any> => ({ result: { content: [], details: {} }, isError: false }) };
   let active = ["read", "bash", "edit", "ffgrep", "docs_lookup"];
   const pi = {
     on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
     getAllTools: () => ["read", "bash", "edit", "ffgrep", "docs_lookup", "orchestrator_plan", "orchestrator_review", "teamwork_workflow"].map((name) => ({ name, ...(name === "docs_lookup" ? { annotations: { readOnlyHint: true } } : {}) })),
-    getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: (message: any, options: any) => { state.sent.push({ content: message.content, deliverAs: options?.deliverAs, details: message.details }); }, registerMessageRenderer: (name: string, fn: Function) => { renderers[name] = fn; },
+    getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: (message: any, options: any) => { state.sent.push({ content: message.content, deliverAs: options?.deliverAs, details: message.details }); }, registerMessageRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, registerEntryRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, appendEntry: (type: string, data: unknown) => { state.entries.push({ type, data }); },
     setModel: async (next: any) => { if (state.throwOnSwitch) throw new Error("switch broke"); if (state.failing.has(`${next.provider}/${next.id}`)) return false; state.model = next; return true; },
     getThinkingLevel: () => "medium", setThinkingLevel: () => {},
   };
@@ -130,7 +130,7 @@ async function orchestratorHarness(config?: Config) {
     sessionManager: { getSessionId: () => sessionId, getSessionDir: () => dir },
     get tools() { return [{ name: "teamwork_workflow" }, { name: "swarm" }]; }, executeTool: (...args: any[]) => state.executeTool(...args),
     modelRegistry: { getAll: () => [], getProvider: () => undefined, find: (provider: string, id: string) => models[`${provider}/${id}`] },
-    ui: { notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: () => {}, setWidget: (_key: string, widget: any) => { state.widget = typeof widget === "function" ? widget().render(200) : widget; }, setFooter: () => {} } }) as any;
+    ui: { notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: () => {}, setWidget: (_key: string, widget: any) => { state.widget = typeof widget === "function" ? widget(undefined, { fg: (_color: string, text: string) => text, bold: (text: string) => text }).render(200) : widget; }, setFooter: () => {} } }) as any;
   const ctx = make();
   const run = (command: string, c = ctx) => commands.orchestrator.handler(command, c);
   const plan = (c = ctx) => tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }] }, undefined, undefined, c);
@@ -389,6 +389,7 @@ test("the plan's widget, messages and tool results are one line each and open to
     assert.ok(messageLines(started, true)!.some((line: string) => line.includes("Execute the approved plan only")));
     assert.equal(messageLines({ content: "no title" }, false), undefined, "a message without a title keeps Pi's rendering");
     assert.deepEqual(toolLines("orchestrator_review", { content: [{ type: "text", text: "There is no active plan" }] }, {}, false, { isError: true }), ["There is no active plan"]);
+    for (const name of ["orchestrator_plan", "orchestrator_review"]) assert.deepEqual(h.tools[name].renderCall({}, theme, {}).render(200), [], "the call row repeats nothing the result line says");
     const done = await h.review("complete_step", "one");
     assert.deepEqual(toolLines("orchestrator_review", done, { action: "complete_step", stepId: "one" }, false), ["\u2713 one done · 1/1 done · review (to expand)"]);
     assert.equal(recorded.details.steps[0].status, "running", "a result keeps the plan as it was when the tool returned");
@@ -411,6 +412,25 @@ test("/orchestrator status shows the checklist, and approval still shows the who
     assert.match(confirmed[0], /Verify: npm test/);
     assert.match(confirmed[0], /\(files: a\.ts\)/);
     assert.match(confirmed[0], /Replan if: it breaks/);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("/orchestrator status in the TUI adds a markdown entry for the plan; the other modes get text", async () => {
+  const h = await orchestratorHarness({ autoApprove: true });
+  const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text, bold: (text: string) => text };
+  try {
+    await h.plan();
+    await h.run("status", { ...h.ctx, mode: "rpc" });
+    assert.match(h.state.notes.at(-1)!, /^EXECUTE/);
+    assert.equal(h.state.entries.length, 0);
+    await h.run("status", { ...h.ctx, mode: "tui" });
+    const entry = h.state.entries.at(-1)!;
+    assert.equal(entry.type, "pi-orchestrator-status");
+    assert.match(entry.data.markdown, /^\*\*EXECUTE · approved\*\* · 0\/1 done\n\n> g\n\n- \u25cf \*\*one\*\* do$/);
+    const component = h.renderers["pi-orchestrator-status"]({ data: entry.data }, { expanded: false }, theme);
+    const shown = component.render(80).map((line: string) => line.trim()).filter(Boolean);
+    assert.ok(shown.some((line: string) => line.includes("one")) && shown.some((line: string) => line.includes("do")), shown.join("|"));
+    assert.equal(h.renderers["pi-orchestrator-status"]({ data: {} }, { expanded: false }, theme), undefined);
   } finally { await h.run("off"); await h.close(); }
 });
 
