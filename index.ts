@@ -217,7 +217,7 @@ export default function (pi: ExtensionAPI) {
     const shown = enabled && checklist(plan) ? structuredClone(plan) : undefined;
     const COLOR: Record<PaintKind, string> = { header: "accent", more: "dim", done: "success", running: "accent", pending: "muted", blocked: "error" };
     ctx.ui.setWidget("pi-orchestrator-steps", shown ? (_tui, theme) => {
-      const lines = checklist(shown, 7, (kind, line) => { const text = theme.fg(COLOR[kind] as "accent", replaceControlCharacters(line)); return kind === "header" ? theme.bold(text) : text; })!;
+      const lines = checklist(shown, 9, (kind, line) => { const text = theme.fg(COLOR[kind] as "accent", replaceControlCharacters(line)); return kind === "header" ? theme.bold(text) : text; })!;
       return { render: (width: number) => lines.map((line) => truncateToWidth(line, width, "…")), invalidate() {} };
     } : undefined, { placement: "aboveEditor" });
     if (!enabled) { if (footerShown) { footerShown = false; ctx.ui.setFooter(undefined); } return; }

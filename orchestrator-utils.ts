@@ -89,11 +89,17 @@ export function brief(text: string, max = 60): string {
   const first = end < 0 ? flat : flat.slice(0, end + 1);
   return first.length > max ? `${first.slice(0, max - 1).trimEnd()}\u2026` : first;
 }
+/** The part of a task before its first clause break (a sentence end, or , ; : and a space), cut with an ellipsis past `max` characters: what a step is about, in a few words. */
+export function clause(text: string, max = 60): string {
+  const first = brief(text, Infinity);
+  const end = first.search(/[,;:](\s|$)/);
+  return brief(end < 0 ? first : first.slice(0, end), max);
+}
 export type PaintKind = "header" | "more" | Step["status"];
-/** The live checklist above the editor, at most `max` lines: a header with the progress, then the steps not yet done, one line each; none once there is no plan to show. `paint` colors each line by its kind. */
-export function checklist(value: Plan | undefined, max = 7, paint: (kind: PaintKind, line: string) => string = (_kind, line) => line): string[] | undefined {
+/** The live checklist above the editor, at most `max` lines: a header with the progress, then the steps not yet done, each as its id and first clause on one line; none once there is no plan to show. `paint` colors each line by its kind. */
+export function checklist(value: Plan | undefined, max = 9, paint: (kind: PaintKind, line: string) => string = (_kind, line) => line): string[] | undefined {
   if (!value || value.phase === "complete") return undefined;
-  const left = value.steps.filter((step) => step.status !== "done").map((step) => paint(step.status, `  ${MARK[step.status]} ${step.id}: ${brief(step.task)}`));
+  const left = value.steps.filter((step) => step.status !== "done").map((step) => paint(step.status, `  ${MARK[step.status]} ${step.id}: ${clause(step.task)}`));
   const room = max - 1;
   return [paint("header", `Plan · ${doneOf(value)}/${value.steps.length} done · ${brief(value.goal, 80)}${value.suspendedExecution ? " · paused" : ""}`), ...(left.length > room ? [...left.slice(0, room - 1), paint("more", `  \u22ee ${left.length - room + 1} more`)] : left)];
 }

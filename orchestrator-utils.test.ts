@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { advancePlan, applyRow, approvePlan, availableDispatchTools, brief, checklist, statusMarkdown, countTurn, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, restoreTools, resumePlan, roleFor, suspendPlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
+import { advancePlan, applyRow, approvePlan, availableDispatchTools, brief, checklist, clause, statusMarkdown, countTurn, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, restoreTools, resumePlan, roleFor, suspendPlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
 
 function fixture(): import("./orchestrator-utils.ts").Plan {
   return { id: "p1", goal: "change", approved: true, phase: "execute" as const, createdAt: "now", steps: [
@@ -53,7 +53,7 @@ test("a review is due every N executor turns, and 0 never asks", () => {
   assert.equal(countTurn(plan, 0), false);
 });
 
-test("the checklist shows what is left within seven lines, and planLine says where the plan stands", () => {
+test("the checklist shows what is left within nine lines, and planLine says where the plan stands", () => {
   const plan = fixture();
   plan.steps[0].status = "done";
   plan.steps[1].status = "running";
@@ -64,8 +64,10 @@ test("the checklist shows what is left within seven lines, and planLine says whe
   assert.equal(planLine(plan), "1/2 done · \u25cf two · paused");
   const long = { ...fixture(), goal: "g\nmore", steps: Array.from({ length: 12 }, (_, i) => ({ id: "s" + i, task: "a\n  b", status: i === 0 ? "running" as const : "pending" as const })) };
   const shown = checklist(long)!;
-  assert.equal(shown.length, 7);
-  assert.deepEqual([shown[0], shown[1], shown[5], shown[6]], ["Plan · 0/12 done · g", "  \u25cf s0: a", "  \u25cb s4: a", "  \u22ee 7 more"]);
+  assert.equal(shown.length, 9);
+  assert.deepEqual([shown[0], shown[1], shown[7], shown[8]], ["Plan · 0/12 done · g", "  \u25cf s0: a", "  \u25cb s6: a", "  \u22ee 5 more"]);
+  const wide = { ...fixture(), steps: [{ id: "w", task: "Rename the flag, then update every caller. More.", status: "running" as const }] };
+  assert.equal(checklist(wide)![1], "  \u25cf w: Rename the flag");
   const reviewing = fixture();
   for (const step of reviewing.steps) step.status = "done";
   reviewing.phase = "review";
@@ -77,6 +79,16 @@ test("the checklist shows what is left within seven lines, and planLine says whe
   plan.phase = "complete";
   assert.equal(checklist(plan), undefined);
   assert.equal(checklist(undefined), undefined);
+});
+
+test("clause keeps a step to its first few words: up to a comma, semicolon or colon, a sentence end, or 60 characters", () => {
+  assert.equal(clause("Add the flag, then wire it up"), "Add the flag");
+  assert.equal(clause("pi-guards/index.ts: registerFlag and more"), "pi-guards/index.ts");
+  assert.equal(clause("Run it; check the output"), "Run it");
+  assert.equal(clause("First part. Second part."), "First part.");
+  assert.equal(clause("v1.2, not split at the dot"), "v1.2");
+  assert.equal(clause("x".repeat(100)), "x".repeat(59) + "\u2026");
+  assert.equal(clause("a:b"), "a:b");
 });
 
 test("brief keeps one short sentence, and the status is markdown with one item per step", () => {
