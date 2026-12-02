@@ -388,7 +388,7 @@ test("the plan's widget, messages and tool results are one line each and open to
     assert.deepEqual(messageLines(started, false), ["\u25cf Executing plan · 0/1 done · \u25cf one (to expand)"]);
     assert.ok(messageLines(started, true)!.some((line: string) => line.includes("Execute the approved plan only")));
     assert.equal(messageLines({ content: "no title" }, false), undefined, "a message without a title keeps Pi's rendering");
-    assert.deepEqual(toolLines("orchestrator_review", { content: [{ type: "text", text: "There is no active plan" }] }, {}, false, { isError: true }), ["There is no active plan"]);
+    assert.deepEqual(toolLines("orchestrator_review", { content: [{ type: "text", text: "There is no active plan" }] }, {}, false, { isError: true }), ["orchestrator_review There is no active plan"]);
     for (const name of ["orchestrator_plan", "orchestrator_review"]) assert.deepEqual(h.tools[name].renderCall({}, theme, {}).render(200), [], "the call row repeats nothing the result line says");
     const done = await h.review("complete_step", "one");
     assert.deepEqual(toolLines("orchestrator_review", done, { action: "complete_step", stepId: "one" }, false), ["\u2713 one done · 1/1 done · review (to expand)"]);

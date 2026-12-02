@@ -38,11 +38,11 @@ function progress(value: Plan) {
 }
 
 /** A tool result that shows one line from its details (a snapshot of the plan) and opens to the whole plan and the text the model reads; an error, a partial or a result without a plan shows that text as is. */
-function planResult(line: (value: Plan, args: { action?: string; stepId?: string }) => string) {
-  return (result: { content: { type: string; text?: string }[]; details?: unknown }, options: { expanded: boolean; isPartial: boolean }, theme: { fg(color: any, text: string): string }, context: { isError: boolean; args: unknown; keyHint(id: string, description: string): string }) => {
+function planResult(label: string, line: (value: Plan, args: { action?: string; stepId?: string }) => string) {
+  return (result: { content: { type: string; text?: string }[]; details?: unknown }, options: { expanded: boolean; isPartial: boolean }, theme: { fg(color: any, text: string): string; bold(text: string): string }, context: { isError: boolean; args: unknown; keyHint(id: string, description: string): string }) => {
     const text = result.content.map((part) => part.type === "text" ? part.text ?? "" : "").join("\n");
     const value = result.details as Plan | undefined;
-    if (options.isPartial || !value?.steps) return new Text(context.isError ? theme.fg("error", text) : text, 0, 0);
+    if (options.isPartial || !value?.steps) return new Text(`${theme.fg("toolTitle", theme.bold(label))} ${context.isError ? theme.fg("error", text) : text}`, 0, 0);
     const args = (context.args ?? {}) as { action?: string; stepId?: string };
     const head = theme.fg(args.action === "replan" ? "warning" : args.action === "complete_step" || args.action === "finish" ? "success" : "accent", line(value, args));
     return new Text(options.expanded ? `${head}\n${planText(value)}\n\n${text}` : `${head} ${theme.fg("dim", `(${context.keyHint("app.tools.expand", "to expand")})`)}`, 0, 0);
@@ -445,7 +445,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "orchestrator_plan", label: "Orchestrator Plan", description: "Record a concrete plan. With auto-approval on (the default), it is approved at once and execution tools are enabled on the executor model; with it off, the user must approve it through /orchestrator approve before write tools are enabled.", parameters: PlanSchema,
     renderCall: () => new Container(),
-    renderResult: planResult((value) => recordedLine(value)),
+    renderResult: planResult("orchestrator_plan", (value) => recordedLine(value)),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       validatePlanSteps(params.steps);
       await ensureInitialized(ctx);
@@ -461,7 +461,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "orchestrator_review", label: "Orchestrator Review", description: "Record execution progress or a review decision. The executor completes a running step only after verification; the last step hands the plan to the planner for review. The planner, in a paused plan or a review, calls resume to continue it, finish once everything is proven, or replan. Replanning returns to read-only mode and requires a new plan.", parameters: Type.Object({ action: Type.Union([Type.Literal("complete_step"), Type.Literal("replan"), Type.Literal("finish"), Type.Literal("resume")]), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
     renderCall: () => new Container(),
-    renderResult: planResult((value, args) => reviewLine(args.action, args.stepId, value)),
+    renderResult: planResult("orchestrator_review", (value, args) => reviewLine(args.action, args.stepId, value)),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       await ensureInitialized(ctx);
       if (!plan || !enabled) throw new Error("There is no active plan");
