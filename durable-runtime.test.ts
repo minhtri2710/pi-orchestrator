@@ -116,17 +116,17 @@ async function orchestratorHarness(config?: Config) {
   const commands: Record<string, any> = {}, tools: Record<string, any> = {}, handlers: Record<string, Function> = {};
   const models: Record<string, any> = { "s/own": { provider: "s", id: "own" }, "a/plan": { provider: "a", id: "plan" }, "b/run": { provider: "b", id: "run" } };
   const renderers: Record<string, Function> = {};
-  const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; details?: any }[], failing: new Set<string>(), widget: undefined as string[] | undefined, throwOnSwitch: false, confirm: async () => true, executeTool: async (..._args: any[]): Promise<any> => ({ result: { content: [], details: {} }, isError: false }) };
+  const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; details?: any }[], failing: new Set<string>(), widget: undefined as string[] | undefined, throwOnSwitch: false, gate: undefined as Promise<void> | undefined, thinking: "medium", confirm: async () => true, executeTool: async (..._args: any[]): Promise<any> => ({ result: { content: [], details: {} }, isError: false }) };
   let active = ["read", "bash", "edit", "ffgrep", "docs_lookup"];
   const pi = {
     on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
     getAllTools: () => ["read", "bash", "edit", "ffgrep", "docs_lookup", "codemode", "orchestrator_plan", "orchestrator_review", "orchestrator_direct", "teamwork_workflow"].map((name) => ({ name, ...(name === "docs_lookup" ? { annotations: { readOnlyHint: true } } : {}), ...(name === "codemode" ? { reachesTools: () => "all" } : {}) })),
     getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: (message: any, options: any) => { state.sent.push({ content: message.content, deliverAs: options?.deliverAs, details: message.details }); }, registerMessageRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, registerEntryRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, appendEntry: (type: string, data: unknown) => { state.entries.push({ type, data }); },
-    setModel: async (next: any) => { if (state.throwOnSwitch) throw new Error("switch broke"); if (state.failing.has(`${next.provider}/${next.id}`)) return false; state.model = next; return true; },
-    getThinkingLevel: () => "medium", setThinkingLevel: () => {},
+    setModel: async (next: any) => { await state.gate; if (state.throwOnSwitch) throw new Error("switch broke"); if (state.failing.has(`${next.provider}/${next.id}`)) return false; state.model = next; return true; },
+    getThinkingLevel: () => state.thinking, setThinkingLevel: (level: string) => { state.thinking = level; },
   };
   orchestrator(pi as any);
-  const make = (sessionId = `memory-${crypto.randomUUID()}`, dir = "") => ({ cwd: process.cwd(), hasUI: true, get model() { return state.model; },
+  const make = (sessionId = `memory-${crypto.randomUUID()}`, dir = "") => ({ cwd: process.cwd(), hasUI: true, mode: config?.enabled ? "tui" : undefined, get model() { return state.model; },
     sessionManager: { getSessionId: () => sessionId, getSessionDir: () => dir },
     get tools() { return [{ name: "teamwork_workflow" }, { name: "swarm" }]; }, executeTool: (...args: any[]) => state.executeTool(...args),
     modelRegistry: { getAll: () => [], getProvider: () => undefined, find: (provider: string, id: string) => models[`${provider}/${id}`] },
@@ -647,7 +647,7 @@ test("enabled in the config turns the mode on in a session with no saved state, 
     await h.start();
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(await h.blocked(), false, "a session with saved state keeps it");
-    const headless = { ...h.make(), hasUI: false };
+    const headless = { ...h.make(), hasUI: false, mode: "print" };
     await h.start(headless);
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(await h.blocked(headless), false, "pi -p and RPC runs keep their write tools");
@@ -827,4 +827,140 @@ test("orchestrator_direct gives the full tools to one request only, and only in 
     await ask.tools.orchestrator_direct.execute("t", { reason: "review" }, undefined, undefined, ask.ctx);
     assert.equal(await ask.blocked(), false);
   } finally { await ask.run("off"); await ask.close(); }
+});
+
+test("a review-phase plan that lost approval in a restart is handed back by /orchestrator approve, and the planner can finish it", async () => {
+  const h = await orchestratorHarness({ autoApprove: false });
+  try {
+    await h.plan();
+    await h.run("approve");
+    await h.review("complete_step", "one");
+    await h.start();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await assert.rejects(h.review("finish"), /finished only from its review/);
+    h.state.notes.length = 0;
+    await h.run("approve");
+    assert.match(h.state.notes.at(-1)!, /back with the planner/);
+    assert.equal(await h.blocked(), true, "the review stays read-only");
+    await h.review("finish");
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("/orchestrator planner on a paused plan keeps the workers it dispatched", async () => {
+  const h = await orchestratorHarness({ autoApprove: false, planner: { model: "a/plan" }, executor: { model: "b/run" } });
+  const key = Symbol.for("pi-swarm.host"), host = globalThis as Record<symbol, unknown>;
+  const stopped: string[][] = [];
+  try {
+    host[key] = { version: 1, cancel: async (_ctx: unknown, ids: readonly string[]) => { stopped.push([...ids]); } };
+    h.state.executeTool = async () => ({ result: { content: [], details: { ids: ["wk1"] } }, isError: false });
+    await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }, { id: "two", task: "then" }] }, undefined, undefined, h.ctx);
+    await h.run("approve");
+    await h.direct("swarm", { action: "add", name: "w", brief: "b" });
+    await h.handlers.input({ source: "interactive", text: "how far along?" }, h.ctx);
+    await h.run("planner a/plan");
+    assert.deepEqual(stopped, [], "a role change does not cancel a paused plan's workers");
+    await h.review("replan");
+    assert.deepEqual(stopped, [["wk1"]]);
+  } finally { delete host[key]; await h.run("off"); await h.close(); }
+});
+
+test("orchestrator_direct reads the config again, so approval switched on since start-up is asked for", async () => {
+  const h = await orchestratorHarness({ autoApprove: true });
+  try {
+    await h.run("on");
+    setConfig({ autoApprove: false });
+    h.state.confirm = async () => false;
+    await assert.rejects(h.tools.orchestrator_direct.execute("t", { reason: "r" }, undefined, undefined, h.ctx), /not approved/);
+    assert.equal(await h.blocked(), true);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("a tool call while the default plan mode is still opening is held until it is on", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, enabled: true });
+  try {
+    const fresh = h.make();
+    h.handlers.session_start({}, fresh);
+    assert.equal(Boolean((await h.handlers.tool_call({ toolName: "bash" }, fresh))?.block), true);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("/orchestrator status outside the TUI prints the plan without its escape sequences", async () => {
+  const h = await orchestratorHarness({ autoApprove: false });
+  try {
+    await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do\u001b]0;x\u0007it" }] }, undefined, undefined, h.ctx);
+    h.state.notes.length = 0;
+    await h.run("status");
+    assert.match(h.state.notes.at(-1)!, /one/);
+    assert.doesNotMatch(h.state.notes.at(-1)!, /[\u0000-\u0009\u000b-\u001f\u007f]/);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("RPC mode has a UI but keeps its write tools: only the TUI starts in plan mode by default", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, enabled: true });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const rpc = { ...h.make(), mode: "rpc" };
+    await h.start(rpc);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(await h.blocked(rpc), false);
+    await closeDurableRuntime(rpc, "pi-orchestrator");
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("a plan replaced or switched off while its auto-approval settled does not start executing", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, planner: { model: "a/plan" }, executor: { model: "b/run" } });
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 10));
+  try {
+    let release!: () => void;
+    h.state.gate = new Promise<void>((resolve) => { release = resolve; });
+    const recording = h.plan();
+    recording.catch(() => {});
+    await pause();
+    const off = h.run("off");
+    await pause();
+    release();
+    await off;
+    await assert.rejects(recording, /replaced or plan mode ended/);
+    assert.equal(await h.blocked(), false, "the mode is off, with its write tools");
+  } finally { h.state.gate = undefined; await h.run("off"); await h.close(); }
+});
+
+test("a role without a thinking level runs on the session's, not the previous role's", async () => {
+  const h = await orchestratorHarness({ autoApprove: false, planner: { model: "a/plan", thinking: "high" }, executor: { model: "b/run" } });
+  try {
+    await h.plan();
+    assert.equal(h.state.thinking, "high");
+    await h.run("approve");
+    assert.equal(h.state.model.id, "run");
+    assert.equal(h.state.thinking, "medium");
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("a revoked approval is saved: a later copy with auto-approval on does not run the revoked plan", async () => {
+  const h = await orchestratorHarness({ autoApprove: false });
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 30));
+  let later: Awaited<ReturnType<typeof orchestratorHarness>> | undefined;
+  try {
+    await h.plan();
+    await h.run("approve");
+    await h.start();
+    await settled();
+    later = await orchestratorHarness({ autoApprove: true });
+    await later.start(h.ctx);
+    await settled();
+    assert.equal(await later.blocked(h.ctx), true, "the plan waits for approval instead of resuming");
+  } finally { await later?.close(); await h.run("off"); await h.close(); }
+});
+
+test("a new session with no saved state starts without the old session's plan widget", async () => {
+  const h = await orchestratorHarness({ autoApprove: false });
+  try {
+    await h.plan();
+    assert.ok(h.state.widget, "the old session shows its plan");
+    const next = h.make();
+    await h.start(next);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(h.state.widget, undefined);
+    await closeDurableRuntime(next, "pi-orchestrator");
+  } finally { await h.run("off"); await h.close(); }
 });
