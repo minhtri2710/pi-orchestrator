@@ -147,8 +147,11 @@ test("the config file auto-approves by default, round-trips, and rejects malform
   const config: Config = { autoApprove: false, enabled: true, planner: { model: "a/plan", thinking: "high" }, executor: { model: "b/run" } };
   writeConfig(file, config);
   assert.deepEqual(readConfig(file), config);
+  writeConfig(file, { autoApprove: true, reviewEveryTurns: 0 });
+  assert.equal(readConfig(file).reviewEveryTurns, 0);
+  writeConfig(file, config);
   assert.equal(statSync(file).mode & 0o777, 0o600);
-  for (const [bad, message] of [["[]", /JSON object/], [`{"autoApprove":"yes"}`, /autoApprove/], [`{"enabled":1}`, /enabled/], [`{"planner":{"model":"nope"}}`, /planner/], [`{"executor":{"model":"a/b","thinking":"huge"}}`, /executor/], ["{", /JSON/]] as const) {
+  for (const [bad, message] of [["[]", /JSON object/], [`{"autoApprove":"yes"}`, /autoApprove/], [`{"enabled":1}`, /enabled/], [`{"reviewEveryTurns":-1}`, /reviewEveryTurns/], [`{"reviewEveryTurns":1.5}`, /reviewEveryTurns/], [`{"planner":{"model":"nope"}}`, /planner/], [`{"executor":{"model":"a/b","thinking":"huge"}}`, /executor/], ["{", /JSON/]] as const) {
     writeFileSync(file, bad);
     assert.throws(() => readConfig(file), message, bad);
   }

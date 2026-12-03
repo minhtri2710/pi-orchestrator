@@ -21,6 +21,7 @@ test("teamwork and swarm publish the dispatch host and tool names orchestrator e
   teamwork(fake);
   swarm(fake);
   assert.ok(names.includes("teamwork_workflow"), "teamwork_workflow tool registered");
+  assert.ok(names.includes("teamwork_send"), "teamwork_send tool registered");
   assert.ok(names.includes("swarm"), "swarm tool registered");
   assert.deepEqual(conformance, [true, true]);
   const hosts = globalThis as Record<symbol, any>;
@@ -50,8 +51,13 @@ test("teamwork and swarm results carry the ids orchestrator records", async (t) 
     assert.equal(typeof ended.details.workflowId, "string");
     assert.equal(updates[0]?.id, ended.details.workflowId, "the first update names the workflow the result ends");
     const added = await tools.swarm.execute("call", { action: "add", name: "Scout", brief: "b" }, undefined, undefined, ctx);
-    assert.equal(typeof added.details.id, "string");
+    assert.equal(Array.isArray(added.details.ids) && added.details.ids.every((id: unknown) => typeof id === "string"), true, "orchestrator reads details.ids");
     const status = await tools.swarm_read.execute("call", { action: "status" }, undefined, undefined, ctx);
-    assert.deepEqual(status.details.workers.map((worker: any) => worker.id), [added.details.id], "the id is the one the swarm host's cancel takes");
+    assert.deepEqual(status.details.workers.map((worker: any) => worker.id), added.details.ids, "the ids are the ones the swarm host's cancel takes");
+    const stopped = await tools.swarm.execute("call", { action: "stop", name: "Scout" }, undefined, undefined, ctx);
+    assert.equal(stopped.details.worker, added.details.ids[0], "orchestrator reads details.worker on stop");
+    const background = await tools.teamwork_workflow.execute("call", { mode: "single", async: true, tasks: [{ role: "scout", task: "t" }] }, undefined, undefined, ctx);
+    assert.equal(background.details.async, true, "an async workflow answers with details.async");
+    assert.equal(typeof background.details.workflowId, "string");
   } finally { await closeTeamwork(ctx, "pi-teamwork"); await closeSwarm(ctx, "pi-swarm"); }
 });

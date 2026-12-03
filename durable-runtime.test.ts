@@ -3,7 +3,7 @@ import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc } from "@earendil-works/pi-durable";
 import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "./durable-runtime.ts";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -116,13 +116,14 @@ async function orchestratorHarness(config?: Config) {
   const commands: Record<string, any> = {}, tools: Record<string, any> = {}, handlers: Record<string, Function> = {};
   const models: Record<string, any> = { "s/own": { provider: "s", id: "own" }, "a/plan": { provider: "a", id: "plan" }, "b/run": { provider: "b", id: "run" } };
   const renderers: Record<string, Function> = {};
-  const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; details?: any }[], failing: new Set<string>(), widget: undefined as string[] | undefined, throwOnSwitch: false, gate: undefined as Promise<void> | undefined, thinking: "medium", confirm: async () => true, executeTool: async (..._args: any[]): Promise<any> => ({ result: { content: [], details: {} }, isError: false }) };
+  let releaseModelGate: (() => void) | undefined;
+  const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; details?: any }[], failing: new Set<string>(), widget: undefined as string[] | undefined, throwOnSwitch: false, gate: undefined as Promise<void> | undefined, waiting: 0, thinking: "medium", confirm: async () => true, executeTool: async (..._args: any[]): Promise<any> => ({ result: { content: [], details: {} }, isError: false }) };
   let active = ["read", "bash", "edit", "ffgrep", "docs_lookup"];
   const pi = {
     on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
     getAllTools: () => ["read", "bash", "edit", "ffgrep", "docs_lookup", "codemode", "orchestrator_plan", "orchestrator_review", "orchestrator_direct", "teamwork_workflow"].map((name) => ({ name, ...(name === "docs_lookup" ? { annotations: { readOnlyHint: true } } : {}), ...(name === "codemode" ? { reachesTools: () => "all" } : {}) })),
     getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: (message: any, options: any) => { state.sent.push({ content: message.content, deliverAs: options?.deliverAs, details: message.details }); }, registerMessageRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, registerEntryRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, appendEntry: (type: string, data: unknown) => { state.entries.push({ type, data }); },
-    setModel: async (next: any) => { await state.gate; if (state.throwOnSwitch) throw new Error("switch broke"); if (state.failing.has(`${next.provider}/${next.id}`)) return false; state.model = next; return true; },
+    setModel: async (next: any) => { if (state.gate) { state.waiting++; await state.gate; } if (state.throwOnSwitch) throw new Error("switch broke"); if (state.failing.has(`${next.provider}/${next.id}`)) return false; state.model = next; return true; },
     getThinkingLevel: () => state.thinking, setThinkingLevel: (level: string) => { state.thinking = level; },
   };
   orchestrator(pi as any);
@@ -132,6 +133,7 @@ async function orchestratorHarness(config?: Config) {
     modelRegistry: { getAll: () => [], getProvider: () => undefined, find: (provider: string, id: string) => models[`${provider}/${id}`] },
     ui: { notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: () => {}, setWidget: (_key: string, widget: any) => { state.widget = typeof widget === "function" ? widget(undefined, { fg: (_color: string, text: string) => text, bold: (text: string) => text }).render(200) : widget; }, setFooter: () => {} } }) as any;
   const ctx = make();
+  const gateModelSwitch = () => { state.gate = new Promise<void>((resolve) => { releaseModelGate = resolve; }); };
   const run = (command: string, c = ctx) => commands.orchestrator.handler(command, c);
   const plan = (c = ctx) => tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }] }, undefined, undefined, c);
   const review = (action: string, stepId?: string, c = ctx) => tools.orchestrator_review.execute("t", { action, stepId, evidence: "e" }, undefined, undefined, c);
@@ -146,9 +148,10 @@ async function orchestratorHarness(config?: Config) {
     handlers.tool_execution_end({ toolName, toolCallId }, c);
   };
   const start = async (c = ctx) => { handlers.session_start({}, c); };
-  const close = async () => { await handlers.session_shutdown({ reason: "quit" }, ctx); };
+  const shutdown = async (reason: string, c = ctx) => { await handlers.session_shutdown({ reason }, c); };
+  const close = async () => { await shutdown("quit", ctx); };
   await start();
-  return { state, ctx, make, run, plan, review, blocked, direct, start, close, tools, handlers, renderers, active: () => active, setActive: (names: string[]) => { active = names; } };
+  return { state, ctx, make, run, plan, review, blocked, direct, start, shutdown, close, tools, handlers, renderers, active: () => active, setActive: (names: string[]) => { active = names; }, gateModelSwitch, releaseModelGate: () => releaseModelGate?.() };
 }
 
 /** The phase section the orchestrator adds to the system prompt options. */
@@ -191,6 +194,18 @@ test("write tools stay blocked while the state is loading or failed to load", as
     await h.start();
     assert.equal(await h.blocked(), false);
   } finally { await h.close(); }
+});
+
+test("default plan mode fails closed when its durable store cannot open", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, enabled: true });
+  // A read-only session directory: the recovery check sees no database (a fresh session), then opening one fails.
+  const dir = mkdtempSync(join(tmpdir(), "orchestrator-ro-"));
+  chmodSync(dir, 0o500);
+  const broken = h.make(undefined, dir);
+  try {
+    await h.start(broken);
+    assert.equal(await h.blocked(broken), true);
+  } finally { chmodSync(dir, 0o700); rmSync(dir, { recursive: true, force: true }); await h.close(); }
 });
 
 test("a load begun by an earlier session start does not overwrite the later session", async () => {
@@ -969,5 +984,91 @@ test("a new session with no saved state starts without the old session's plan wi
     await new Promise((resolve) => setTimeout(resolve, 30));
     assert.equal(h.state.widget, undefined);
     await closeDurableRuntime(next, "pi-orchestrator");
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("/orchestrator status names a paused or completed plan as such, not as awaiting approval", async () => {
+  const h = await orchestratorHarness({ autoApprove: true });
+  try {
+    await h.plan();
+    await h.handlers.input({ source: "interactive", text: "wait" }, h.ctx);
+    await h.run("status");
+    assert.match(h.state.notes.at(-1)!, /^EXECUTE · paused/);
+    await h.review("resume");
+    await h.review("complete_step", "one");
+    await h.run("status");
+    assert.match(h.state.notes.at(-1)!, /^REVIEW · paused/);
+    await h.review("finish");
+    await h.run("status");
+    assert.doesNotMatch(h.state.notes.at(-1)!, /approval required/);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("a review request is not sent when the plan was resumed while the pause ran", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, planner: { model: "a/plan" }, executor: { model: "b/run" }, reviewEveryTurns: 1 });
+  try {
+    await h.plan();
+    h.gateModelSwitch();
+    h.state.waiting = 0;
+    const turn = h.handlers.turn_end({ outcome: "completed" }, h.ctx);
+    // The pause is parked in its model switch: only then does the resume race it.
+    while (!h.state.waiting) await new Promise((resolve) => setImmediate(resolve));
+    h.state.gate = undefined;
+    await h.review("resume");
+    h.releaseModelGate();
+    await turn;
+    assert.deepEqual(h.state.sent.filter((message) => message.content.startsWith("[plan review due]")), []);
+  } finally { h.state.gate = undefined; h.releaseModelGate(); await h.run("off"); await h.close(); }
+});
+
+test("a command waits for the default plan mode to finish opening", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, enabled: true });
+  try {
+    const fresh = h.make();
+    h.handlers.session_start({}, fresh);
+    await h.run("status", fresh);
+    assert.match(h.state.notes.at(-1)!, /Plan mode enabled; no plan yet/);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("a reload retires the old instance's pending session work", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, enabled: true });
+  try {
+    const fresh = h.make();
+    h.handlers.session_start({}, fresh);
+    await h.shutdown("reload", fresh);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(h.state.notes.some((note) => /on by default/.test(note)), false, "the retired start-up did not turn plan mode on");
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("reviewEveryTurns of 0 never asks for a review, and teamwork async results are recorded when they start", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, reviewEveryTurns: 0 });
+  const stopped: string[][] = [];
+  const key = Symbol.for("pi-teamwork.host"), host = globalThis as Record<symbol, unknown>;
+  try {
+    host[key] = { version: 1, cancel: async (_ctx: unknown, ids: readonly string[]) => { stopped.push([...ids]); } };
+    await h.plan();
+    for (let i = 0; i < 8; i++) await h.handlers.turn_end({ outcome: "completed" }, h.ctx);
+    assert.deepEqual(h.state.sent.filter((message) => message.content.startsWith("[plan review due]")), []);
+    h.state.executeTool = async () => ({ result: { content: [], details: { workflowId: "wf-a", async: true } }, isError: false });
+    await h.direct("teamwork_workflow", { mode: "single" });
+    h.state.executeTool = async () => ({ result: { content: [], details: { workflowId: "wf-b", async: false } }, isError: false });
+    await h.direct("teamwork_workflow", { mode: "single" });
+    await h.run("off");
+    assert.deepEqual(stopped, [["wf-a"]], "only the async workflow stayed recorded");
+  } finally { delete host[key]; await h.run("off"); await h.close(); }
+});
+
+
+test("tool changes made while the mode is off survive a restart", async () => {
+  const h = await orchestratorHarness({ autoApprove: false });
+  try {
+    await h.plan();
+    await h.run("off");
+    h.setActive([...h.active(), "added_while_off"]);
+    await h.start();
+    await h.run("status");
+    assert.ok(h.active().includes("added_while_off"), "the saved tool list did not overwrite the session's");
   } finally { await h.run("off"); await h.close(); }
 });

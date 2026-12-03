@@ -23,7 +23,11 @@ function runtimes(): Map<string, CachedRuntime> {
 
 function syncModels(target: MutableModels, source: ModelRegistry) {
   const groups = new Map<string, Model<Api>[]>();
-  for (const model of source.getAll()) groups.set(model.provider, [...(groups.get(model.provider) ?? []), model]);
+  for (const model of source.getAll()) {
+    const models = groups.get(model.provider) ?? [];
+    models.push(model);
+    groups.set(model.provider, models);
+  }
   for (const provider of target.getProviders()) if (!groups.has(provider.id)) target.deleteProvider(provider.id);
   for (const [id, models] of groups) {
     const sourceProvider = source.getProvider(id);
@@ -69,7 +73,7 @@ export async function hasDurableRuntime(ctx: ExtensionContext, namespace: string
 /** `options` apply when the runtime is created; a runtime already open keeps the settings it was opened with. */
 export async function getDurableRuntime(ctx: ExtensionContext, namespace: string, extensions: readonly Extension<ToolRegistration>[] = [], options: { afterFailedRun?: "continue" } = {}): Promise<DurableRuntime> {
   const { sessionId, path } = databasePath(ctx, namespace);
-  let cached = runtimes().get(path);
+  let cached: CachedRuntime | undefined;
   const closingRuntime = closing.get(path);
   if (closingRuntime) await closingRuntime;
   cached = runtimes().get(path);
