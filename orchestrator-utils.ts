@@ -11,9 +11,6 @@ export type Plan = { id: string; goal: string; steps: Step[]; approved: boolean;
 export function availableDispatchTools(names: string[]): string[] {
   return names.filter((name) => name === "teamwork_workflow" || name === "swarm");
 }
-export function restoreTools(saved: string[] | null | undefined, enabled: boolean, current: string[], fallback: string[]): string[] {
-  return saved ?? (enabled ? fallback : current);
-}
 export function validatePlanSteps(steps: readonly { id: string }[]): void {
   const seen = new Set<string>();
   for (const step of steps) {
@@ -69,11 +66,22 @@ export function countTurn(value: Plan, every: number): boolean {
 }
 
 /** The mode's system prompt section for the current phase. */
-export function phaseGuidance(value: Plan | undefined, executionApproved: boolean): string {
-  if (executionApproved) return ["You are in Orchestrator EXECUTE phase.", "- Execute only the step marked running, and verify it with real commands or checks.", "- Call orchestrator_review(complete_step) only after verification passes; never invent evidence.", "- If a replanIf condition triggers or an assumption breaks, call orchestrator_review(replan) at once."].join("\n");
-  if (value?.suspendedExecution && value.phase === "review") return ["You are in Orchestrator REVIEW phase (planner, read-only).", "- Check the executor's evidence against the goal and each step's verify criteria.", "- Write tools (bash, edit, write) are off in this phase; they return after orchestrator_review(resume).", "- Call orchestrator_review(finish) only when everything is proven. If steps remain and the work is on track, call orchestrator_review(resume).", "- Otherwise record corrective steps with orchestrator_plan, or call orchestrator_review(replan)."].join("\n");
-  if (value?.suspendedExecution) return ["You are in Orchestrator PLAN phase with an approved plan paused by a new user message (read-only tools only).", "- Answer the user, or take note of what they add. Workers already dispatched keep running.", "- Call orchestrator_review(resume) to continue the plan unchanged, or orchestrator_plan to replace it."].join("\n");
-  return ["You are in Orchestrator PLAN phase (read-only tools only).", "- A pure question or code explanation: answer directly, without orchestrator_plan.", "- A single task that needs the shell or edits (a review, running a command, a small fix): call orchestrator_direct; the full tools come back for this request only.", "- A multi-step or risky change: inspect first, then call orchestrator_plan with files, verify, and replanIf."].join("\n");
+export type PhaseKind = "plan" | "execute" | "review" | "paused";
+/** The phase a plan is in: executing, with the planner in a review, paused by a user message, or planning. */
+export function phaseOf(value: Plan | undefined, executionApproved: boolean): PhaseKind {
+  if (executionApproved) return "execute";
+  if (value?.suspendedExecution) return value.phase === "review" ? "review" : "paused";
+  return "plan";
+}
+/** The mode's system prompt section. It is the same in every phase, so a phase change does not move the cached prefix; the phase arrives as a message (phaseNote). */
+export const MODE_GUIDANCE = ["Orchestrator mode runs a plan in phases: PLAN, EXECUTE and REVIEW.", "- A message that starts with [orchestrator phase] names the current phase and what it asks of you; follow the latest one.", "- Every tool stays available in every phase, so nothing stops a call: keep to what the phase allows."].join("\n");
+/** The message that tells the model its phase. */
+export function phaseNote(kind: PhaseKind): string {
+  const head = "[orchestrator phase] ";
+  if (kind === "execute") return head + ["You are in Orchestrator EXECUTE phase.", "- Execute only the step marked running, and verify it with real commands or checks.", "- Call orchestrator_review(complete_step) only after verification passes; never invent evidence.", "- If a replanIf condition triggers or an assumption breaks, call orchestrator_review(replan) at once."].join("\n");
+  if (kind === "review") return head + ["You are in Orchestrator REVIEW phase (planner).", "- Check the executor's evidence against the goal and each step's verify criteria.", "- Do not edit files or run commands that change anything in this phase; orchestrator_review(resume) ends it.", "- Call orchestrator_review(finish) only when everything is proven. If steps remain and the work is on track, call orchestrator_review(resume).", "- Otherwise record corrective steps with orchestrator_plan, or call orchestrator_review(replan)."].join("\n");
+  if (kind === "paused") return head + ["You are in Orchestrator PLAN phase with an approved plan paused by a new user message (do not edit files or run commands that change anything).", "- Answer the user, or take note of what they add. Workers already dispatched keep running.", "- Call orchestrator_review(resume) to continue the plan unchanged, or orchestrator_plan to replace it."].join("\n");
+  return head + ["You are in Orchestrator PLAN phase.", "- A pure question or code explanation: answer directly, without orchestrator_plan.", "- A single small task (a review, running a command, a small fix): do it directly, without a plan.", "- A multi-step or risky change: inspect first with read-only tools, then call orchestrator_plan with files, verify, and replanIf; change nothing before the plan is recorded."].join("\n");
 }
 const MARK = { done: "\u2713", running: "\u25cf", pending: "\u25cb", blocked: "\u2717" } as const;
 const doneOf = (value: Plan) => value.steps.filter((step) => step.status === "done").length;

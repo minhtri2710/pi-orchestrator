@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { advancePlan, applyRow, approvePlan, availableDispatchTools, brief, checklist, clause, statusMarkdown, countTurn, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, restoreTools, resumePlan, roleFor, suspendPlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
+import { advancePlan, applyRow, approvePlan, availableDispatchTools, brief, checklist, clause, statusMarkdown, countTurn, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, resumePlan, roleFor, suspendPlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
 
 function fixture(): import("./orchestrator-utils.ts").Plan {
   return { id: "p1", goal: "change", approved: true, phase: "execute" as const, createdAt: "now", steps: [
@@ -106,12 +106,6 @@ test("brief keeps one short sentence, and the status is markdown with one item p
 test("invalid step transitions and premature finish fail closed", () => {
   assert.throws(() => advancePlan(fixture(), "complete_step", "wrong"), /not running/);
   assert.throws(() => advancePlan(fixture(), "finish"), /reviewed/);
-});
-
-test("tool restoration preserves the captured selection through plan mode and new sessions", () => {
-  assert.deepEqual(restoreTools(["read", "edit"], true, ["read", "orchestrator_plan"], ["read", "edit"]), ["read", "edit"]);
-  assert.deepEqual(restoreTools(undefined, true, ["read", "orchestrator_plan"], ["read", "edit"]), ["read", "edit"]);
-  assert.deepEqual(restoreTools(undefined, false, ["read", "edit"], []), ["read", "edit"]);
 });
 
 test("dispatch availability only reflects loaded workflow tools", () => {
