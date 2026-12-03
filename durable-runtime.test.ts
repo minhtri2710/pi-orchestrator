@@ -395,7 +395,9 @@ test("a review is due after the configured number of executor turns, and resume 
     await h.handlers.turn_end(done, h.ctx);
     assert.equal(h.state.model.id, "plan");
     assert.match(h.state.sent.at(-1)!.content, /^\[plan review due\]/);
+    assert.match(h.state.sent.at(-1)!.content, /Write tools \(bash, edit, write\) are off until you call orchestrator_review\(resume\)/);
     assert.match(await guidance(h), /REVIEW phase/);
+    assert.match(await guidance(h), /Write tools \(bash, edit, write\) are off in this phase/);
     await h.review("resume");
     await h.handlers.turn_end(done, h.ctx);
     assert.equal(h.state.model.id, "run");
@@ -491,7 +493,12 @@ test("a result carries the running step, not the whole plan; the messages that h
     // A user message pauses the plan; resume hands it back to the executor, possibly long after the execution message.
     await h.handlers.input({ source: "interactive", text: "wait" }, h.ctx);
     const resumed = text(await h.review("resume"));
-    for (const task of ["alpha-task", "beta-task", "gamma-task"]) assert.match(resumed, new RegExp(task), "resume hands the plan back whole");
+    // The finished step is one line; the steps still to run keep their task and checks.
+    assert.match(resumed, /^1\. \[done\] one$/m);
+    assert.doesNotMatch(resumed, /alpha-task/);
+    for (const task of ["beta-task", "gamma-task"]) assert.match(resumed, new RegExp(task), "resume hands back the steps to run");
+    assert.match(resumed, /2\. \[running\] beta-task \(files: b\.ts\) Verify: npm test/);
+    assert.doesNotMatch(resumed, /Evidence:/, "the evidence is not sent back");
     const third = text(await h.review("complete_step", "two"));
     assert.match(third, /3\. \[running\] gamma-task/);
     assert.doesNotMatch(third, /alpha-task|beta-task/);
