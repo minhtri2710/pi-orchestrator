@@ -3,14 +3,8 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { dirname } from "node:path";
 
 export type Step = { id: string; task: string; files?: string[]; verify?: string[]; replanIf?: string[]; status: "pending" | "running" | "done" | "blocked" };
-/**
- * `suspendedExecution`: the plan is approved but the executor is paused, by a user message or a review; only `resume` (or a
- * replan) ends it. `execTurnsSinceReview` counts the executor's turns since the last review.
- */
-export type Plan = { id: string; goal: string; steps: Step[]; approved: boolean; phase: "plan" | "execute" | "review" | "complete"; createdAt: string; dispatched?: string[]; workers?: string[]; execTurnsSinceReview?: number; suspendedExecution?: boolean };
-export function availableDispatchTools(names: string[]): string[] {
-  return names.filter((name) => name === "teamwork_workflow" || name === "swarm");
-}
+/** `executor` is where the plan executor conversation lives, so a restart finds it again; `model` is its model as the footer shows it. */
+export type Plan = { id: string; goal: string; steps: Step[]; approved: boolean; phase: "plan" | "execute" | "review" | "complete"; createdAt: string; executor?: { conversationId: number; submissionId: number; model: string } };
 export function validatePlanSteps(steps: readonly { id: string }[]): void {
   const seen = new Set<string>();
   for (const step of steps) {
@@ -23,7 +17,7 @@ export const hasOpenStep = (value: Plan) => value.steps.some((step) => step.stat
 export function approvePlan(value: Plan): Plan {
   if (value.phase === "complete") throw new Error("Plan is already complete");
   if (!hasOpenStep(value)) throw new Error("Every step is done; finish the plan from its review, or replan");
-  value.approved = true; value.suspendedExecution = false; value.execTurnsSinceReview = 0;
+  value.approved = true;
   const next = value.steps.find((step) => step.status === "running") ?? value.steps.find((step) => step.status === "pending");
   next!.status = "running";
   value.phase = "execute";
@@ -38,49 +32,37 @@ export function advancePlan(value: Plan, action: "complete_step" | "replan" | "f
     if (next) { next.status = "running"; value.phase = "execute"; }
     else value.phase = "review";
   } else if (action === "replan") {
-    value.phase = "plan"; value.approved = false; value.suspendedExecution = false;
+    value.phase = "plan"; value.approved = false;
     for (const step of value.steps) if (step.status !== "done") step.status = "pending";
   } else {
     if (value.phase !== "review" || value.steps.some((step) => step.status !== "done")) throw new Error("Cannot finish until all plan steps are reviewed");
-    value.phase = "complete"; value.suspendedExecution = false;
+    value.phase = "complete";
   }
   return value;
 }
 
-/** Pauses an approved plan for the planner: a user message leaves its phase, a scheduled review sets `review`. */
-export function suspendPlan(value: Plan, phase: "execute" | "review"): Plan {
-  value.suspendedExecution = true; value.execTurnsSinceReview = 0; value.phase = phase;
-  return value;
-}
-/** Hands a suspended plan back to the executor at its running step. */
+/** Hands a plan in review back to the executor at its running step. */
 export function resumePlan(value: Plan): Plan {
-  if (!value.approved || !value.suspendedExecution) throw new Error("There is no paused plan to resume");
+  if (!value.approved || value.phase !== "review") throw new Error("There is no plan in review to resume");
   if (!value.steps.some((step) => step.status === "running")) throw new Error("No step is running; finish the plan or replan");
-  value.suspendedExecution = false; value.execTurnsSinceReview = 0; value.phase = "execute";
+  value.phase = "execute";
   return value;
-}
-/** Counts one executor turn; true when `every` turns have run since the last review (0 never asks for one). */
-export function countTurn(value: Plan, every: number): boolean {
-  value.execTurnsSinceReview = (value.execTurnsSinceReview ?? 0) + 1;
-  return every > 0 && value.execTurnsSinceReview >= every;
 }
 
 /** The mode's system prompt section for the current phase. */
-export type PhaseKind = "plan" | "execute" | "review" | "paused";
-/** The phase a plan is in: executing, with the planner in a review, paused by a user message, or planning. */
+export type PhaseKind = "plan" | "execute" | "review";
+/** The phase a plan is in: the executor running it, the planner reviewing it, or planning. */
 export function phaseOf(value: Plan | undefined, executionApproved: boolean): PhaseKind {
   if (executionApproved) return "execute";
-  if (value?.suspendedExecution) return value.phase === "review" ? "review" : "paused";
-  return "plan";
+  return value?.approved && value.phase === "review" ? "review" : "plan";
 }
 /** The mode's system prompt section. It is the same in every phase, so a phase change does not move the cached prefix; the phase arrives as a message (phaseNote). */
 export const MODE_GUIDANCE = ["Orchestrator mode runs a plan in phases: PLAN, EXECUTE and REVIEW.", "- A message that starts with [orchestrator phase] names the current phase and what it asks of you; follow the latest one.", "- Every tool stays available in every phase, so nothing stops a call: keep to what the phase allows."].join("\n");
 /** The message that tells the model its phase. */
 export function phaseNote(kind: PhaseKind): string {
   const head = "[orchestrator phase] ";
-  if (kind === "execute") return head + ["You are in Orchestrator EXECUTE phase.", "- Execute only the step marked running, and verify it with real commands or checks.", "- Call orchestrator_review(complete_step) only after verification passes; never invent evidence.", "- If a replanIf condition triggers or an assumption breaks, call orchestrator_review(replan) at once."].join("\n");
-  if (kind === "review") return head + ["You are in Orchestrator REVIEW phase (planner).", "- Check the executor's evidence against the goal and each step's verify criteria.", "- Do not edit files or run commands that change anything in this phase; orchestrator_review(resume) ends it.", "- Call orchestrator_review(finish) only when everything is proven. If steps remain and the work is on track, call orchestrator_review(resume).", "- Otherwise record corrective steps with orchestrator_plan, or call orchestrator_review(replan)."].join("\n");
-  if (kind === "paused") return head + ["You are in Orchestrator PLAN phase with an approved plan paused by a new user message (do not edit files or run commands that change anything).", "- Answer the user, or take note of what they add. Workers already dispatched keep running.", "- Call orchestrator_review(resume) to continue the plan unchanged, or orchestrator_plan to replace it."].join("\n");
+  if (kind === "execute") return head + ["You are the planner while the plan is in Orchestrator EXECUTE phase. The executor runs it in a session of its own, on its own model.", "- Answer the user. Do not edit files or run commands that change anything: the executor works in this directory.", "- The executor reports each step; a [plan review] message reaches you when it finishes or stops.", "- To change course now, call orchestrator_plan or orchestrator_review(replan)."].join("\n");
+  if (kind === "review") return head + ["You are in Orchestrator REVIEW phase (planner).", "- Check the executor evidence against the goal and each step verify criteria.", "- Do not edit files or run commands that change anything in this phase; the executor does the work.", "- Call orchestrator_review(finish) only when everything is proven. If steps remain and the work is on track, call orchestrator_review(resume).", "- Otherwise record corrective steps with orchestrator_plan, or call orchestrator_review(replan)."].join("\n");
   return head + ["You are in Orchestrator PLAN phase.", "- A pure question or code explanation: answer directly, without orchestrator_plan.", "- A single small task (a review, running a command, a small fix): do it directly, without a plan.", "- A multi-step or risky change: inspect first with read-only tools, then call orchestrator_plan with files, verify, and replanIf; change nothing before the plan is recorded."].join("\n");
 }
 const MARK = { done: "\u2713", running: "\u25cf", pending: "\u25cb", blocked: "\u2717" } as const;
@@ -88,7 +70,7 @@ const doneOf = (value: Plan) => value.steps.filter((step) => step.status === "do
 /** Where a plan stands in one phrase: `2/8 done · ● step-id`, with `paused` while the planner holds a running step and `review` once every step is done. */
 export function planLine(value: Plan): string {
   const running = value.steps.find((step) => step.status === "running");
-  return [`${doneOf(value)}/${value.steps.length} done`, ...(running ? [`${MARK.running} ${running.id}`] : value.phase === "review" ? ["review"] : []), ...(running && value.suspendedExecution ? ["paused"] : [])].join(" · ");
+  return [`${doneOf(value)}/${value.steps.length} done`, ...(running ? [`${MARK.running} ${running.id}`] : value.phase === "review" ? ["review"] : []), ...(running && value.phase === "review" ? ["stopped"] : [])].join(" · ");
 }
 /** A goal or task in one short line: its first line, up to the first sentence end, cut with an ellipsis past `max` characters. */
 export function brief(text: string, max = 60): string {
@@ -109,20 +91,19 @@ export function checklist(value: Plan | undefined, max = 9, paint: (kind: PaintK
   if (!value || value.phase === "complete") return undefined;
   const left = value.steps.filter((step) => step.status !== "done").map((step) => paint(step.status, `  ${MARK[step.status]} ${step.id}: ${clause(step.task)}`));
   const room = max - 1;
-  return [paint("header", `Plan · ${doneOf(value)}/${value.steps.length} done · ${brief(value.goal, 80)}${value.suspendedExecution ? " · paused" : ""}`), ...(left.length > room ? [...left.slice(0, room - 1), paint("more", `  \u22ee ${left.length - room + 1} more`)] : left)];
+  return [paint("header", `Plan · ${doneOf(value)}/${value.steps.length} done · ${brief(value.goal, 80)}${value.phase === "review" ? " · in review" : ""}`), ...(left.length > room ? [...left.slice(0, room - 1), paint("more", `  \u22ee ${left.length - room + 1} more`)] : left)];
 }
 /** `/orchestrator status` as markdown: the phase and progress, the goal, and one list item per step. */
 export function statusMarkdown(value: Plan, label: string): string {
   const step = (item: Step) => `- ${MARK[item.status]} ${item.status === "done" ? `~~**${item.id}**~~` : `**${item.id}**`} ${brief(item.task, 90)}`;
-  return [`**${label}** · ${doneOf(value)}/${value.steps.length} done${value.suspendedExecution ? " · paused" : ""}`, "", `> ${brief(value.goal, 120)}`, "", ...value.steps.map(step)].join("\n");
+  return [`**${label}** · ${doneOf(value)}/${value.steps.length} done${value.phase === "review" ? " · in review" : ""}`, "", `> ${brief(value.goal, 120)}`, "", ...value.steps.map(step)].join("\n");
 }
 /** What a recorded plan is, in one line. */
 export function recordedLine(value: Plan): string {
   return `Plan recorded · ${value.steps.length} step${value.steps.length === 1 ? "" : "s"} · ${value.approved ? "auto-approved" : "awaiting approval"} · ${doneOf(value)}/${value.steps.length} done`;
 }
 /** What an orchestrator_review call did, in one line. */
-export function reviewLine(action: string | undefined, stepId: string | undefined, value: Plan): string {
-  if (action === "complete_step") return `\u2713 ${stepId} done · ${planLine(value)}`;
+export function reviewLine(action: string | undefined, value: Plan): string {
   if (action === "resume") return `Resumed · ${planLine(value)}`;
   if (action === "replan") return "Replan · back to the planner";
   if (action === "finish") return `Plan finished · ${planLine(value)}`;
@@ -141,10 +122,7 @@ export function parseRole(args: string): Role | null {
 }
 export const CONFIG_FILE = "pi-orchestrator.json";
 /** `autoApprove` starts execution as soon as a plan is recorded; `enabled` turns the mode on in a session with no saved state; the roles pick each phase's model. */
-export type Config = Roles & { autoApprove: boolean; enabled?: boolean; reviewEveryTurns?: number };
-/** Executor turns between scheduled plan reviews unless the config sets `reviewEveryTurns`; 0 turns them off. */
-export const REVIEW_EVERY_TURNS = 6;
-
+export type Config = Roles & { autoApprove: boolean; enabled?: boolean };
 function roleOf(value: unknown, field: string, file: string): Role | undefined {
   if (value === undefined) return undefined;
   const raw = value as { model?: unknown; thinking?: unknown } | null;
@@ -161,11 +139,10 @@ export function readConfig(file: string): Config {
   }
   const parsed: unknown = JSON.parse(text);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file} must be a JSON object`);
-  const raw = parsed as { autoApprove?: unknown; enabled?: unknown; planner?: unknown; executor?: unknown; reviewEveryTurns?: unknown };
-  if (raw.reviewEveryTurns !== undefined && (!Number.isInteger(raw.reviewEveryTurns) || (raw.reviewEveryTurns as number) < 0)) throw new Error(`reviewEveryTurns in ${file} must be a whole number of turns, 0 or more`);
+  const raw = parsed as { autoApprove?: unknown; enabled?: unknown; planner?: unknown; executor?: unknown };
   for (const field of ["autoApprove", "enabled"] as const) if (raw[field] !== undefined && typeof raw[field] !== "boolean") throw new Error(`${field} in ${file} must be true or false`);
   const planner = roleOf(raw.planner, "planner", file), executor = roleOf(raw.executor, "executor", file);
-  return { autoApprove: raw.autoApprove as boolean | undefined ?? true, ...(raw.enabled !== undefined ? { enabled: raw.enabled as boolean } : {}), ...(raw.reviewEveryTurns !== undefined ? { reviewEveryTurns: raw.reviewEveryTurns as number } : {}), ...(planner ? { planner } : {}), ...(executor ? { executor } : {}) };
+  return { autoApprove: raw.autoApprove as boolean | undefined ?? true, ...(raw.enabled !== undefined ? { enabled: raw.enabled as boolean } : {}), ...(planner ? { planner } : {}), ...(executor ? { executor } : {}) };
 }
 
 /** Written beside the file and renamed over it, so a crash or a second Pi never leaves half a file. */
@@ -210,7 +187,7 @@ export function applyRow(config: Config, row: ModelRow, value: string): Config {
   return next;
 }
 
-/** The role a plan phase runs in: planning before approval, executing after it; none when the mode is off. */
-export function roleFor(enabled: boolean, approved: boolean, roles: Roles): Role | undefined {
-  return enabled ? (approved ? roles.executor : roles.planner) : undefined;
+/** The role the session runs in while the mode is on: the planner. The executor is its own conversation. */
+export function roleFor(enabled: boolean, roles: Roles): Role | undefined {
+  return enabled ? roles.planner : undefined;
 }
