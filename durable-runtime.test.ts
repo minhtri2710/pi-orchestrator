@@ -73,6 +73,18 @@ test("an open or close in flight is shared with another copy of the module, as a
   assert.equal(await other.hasDurableRuntime(ctx, "pi-orchestrator"), false);
 });
 
+test("a step call through the tool of an older copy of executor.ts reaches the handler a newer copy registered, as after a /reload", async () => {
+  const [olderCopy, newerCopy] = ["./executor.ts?older", "./executor.ts?newer"];
+  const older: typeof import("./executor.ts") = await import(olderCopy);
+  const newer: typeof import("./executor.ts") = await import(newerCopy);
+  const id = 987654;
+  newer.setStepHandler(id, async (call) => `handled ${call.action}`);
+  try {
+    const result = await (older.stepTool as any).execute({ action: "ask", evidence: "why" }, { conversationId: id });
+    assert.deepEqual(result.structuredOutput, { result: "handled ask" });
+  } finally { newer.setStepHandler(id, undefined); }
+});
+
 /** One orchestrator instance on a fake Pi: `setModel` fails for models named in `failing`, and throws with `throwOnSwitch`. */
 async function orchestratorHarness(config?: Config) {
   setConfig(config);

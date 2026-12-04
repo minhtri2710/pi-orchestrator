@@ -25,13 +25,17 @@ type GuardsHost = { version: 1; extensions(host: string): readonly Extension[]; 
 const guards = () => { const host = (globalThis as Record<symbol, GuardsHost | undefined>)[Symbol.for("pi-guards.host")]; return host?.version === 1 ? host : undefined; };
 
 export type StepHandler = (call: StepCall) => Promise<string>;
-/** The executor conversations' step handlers, keyed by conversation: a call is answered only by the handler of the conversation it comes from. */
-export const stepHandlers = new Map<number, StepHandler>();
+/**
+ * The executor conversations' step handlers, keyed by conversation: a call is answered only by the handler of the conversation it comes from.
+ * On globalThis because a runtime kept across /reload keeps the tool of the module that created it, which must find the handler of the module that is live now.
+ */
+const STEPS = Symbol.for("pi-orchestrator.steps");
+export const stepHandlers: Map<number, StepHandler> = ((globalThis as Record<symbol, Map<number, StepHandler> | undefined>)[STEPS] ??= new Map());
 export function setStepHandler(conversationId: number, handler: StepHandler | undefined) {
   if (handler) stepHandlers.set(conversationId, handler);
   else stepHandlers.delete(conversationId);
 }
-const stepTool = defineTool({
+export const stepTool = defineTool({
   name: "orchestrator_step",
   description: "Record progress on the plan you were given. complete_step marks the running step done, only after you verified it with real commands or checks, and starts the next one; replan reports that a replan condition triggered or an assumption broke, which hands the plan back to the planner; ask sends the planner a question (in evidence) when you need a decision or information you cannot get yourself, and you then end your turn: the answer arrives as a new message and the plan stays approved.",
   parameters: Type.Object({ action: Type.Union([Type.Literal("complete_step"), Type.Literal("replan"), Type.Literal("ask")]), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
