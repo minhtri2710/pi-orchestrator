@@ -167,6 +167,14 @@ test("a role switch that fails keeps no restore target, so a model the user pick
   } finally { await h.close(); }
 });
 
+test("orchestrator_plan parses steps a model sent as a JSON string", async () => {
+  const h = await orchestratorHarness({ autoApprove: false });
+  try {
+    const prepared = h.tools.orchestrator_plan.prepareArguments({ goal: "g", steps: JSON.stringify([{ id: "one", task: "do" }]) });
+    assert.deepEqual(prepared.steps, [{ id: "one", task: "do" }]);
+  } finally { await h.close(); }
+});
+
 test("/orchestrator status shows the checklist, and approval still shows the whole plan", async () => {
   const h = await orchestratorHarness({ autoApprove: false });
   const confirmed: string[] = [];

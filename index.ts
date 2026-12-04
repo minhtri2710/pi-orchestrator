@@ -9,6 +9,7 @@ import { advancePlan, applyRow, approvePlan, brief, hasOpenStep, CONFIG_FILE, ch
 import { abortExecutor, closeRuntime, executorActivity, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { invalidateWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
+import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { codemodeOf, configureWorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 
 const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_message"];
@@ -537,7 +538,7 @@ export default function (pi: ExtensionAPI) {
     return box;
   });
   pi.registerTool({
-    name: "orchestrator_plan", label: "Orchestrator Plan", description: "Record a concrete plan. With auto-approval on (the default), it is approved at once and execution starts on the executor model; with it off, the user must approve it through /orchestrator approve before execution starts.", parameters: PlanSchema,
+    name: "orchestrator_plan", label: "Orchestrator Plan", description: "Record a concrete plan. With auto-approval on (the default), it is approved at once and execution starts on the executor model; with it off, the user must approve it through /orchestrator approve before execution starts.", parameters: PlanSchema, prepareArguments: parseJsonStringArguments(PlanSchema),
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_plan", (value) => recordedLine(value)),
     async execute(_id, params, _signal, _onUpdate, ctx) {
