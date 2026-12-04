@@ -6,6 +6,7 @@ import { defineExtension, defineSignal, defineTool, type CompactionSettings, typ
 import { SearchTools } from "pi-durable-shared/search-tools";
 import { holdWorkerMcp, releaseWorkerMcp, workerMcp } from "pi-durable-shared/mcp-tools";
 import { codemodeAgent, holdWorkerCodemode, releaseWorkerCodemode, workerCodemode, type WorkerCodemode } from "pi-durable-shared/worker-codemode";
+import { processState } from "pi-durable-shared/process-state";
 import { projectRules } from "pi-durable-shared/project-rules";
 import { preview } from "./orchestrator-utils.ts";
 import { closeDurableRuntime, getDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "pi-durable-shared/durable-runtime";
@@ -29,8 +30,7 @@ export type StepHandler = (call: StepCall) => Promise<string>;
  * The executor conversations' step handlers, keyed by conversation: a call is answered only by the handler of the conversation it comes from.
  * On globalThis because a runtime kept across /reload keeps the tool of the module that created it, which must find the handler of the module that is live now.
  */
-const STEPS = Symbol.for("pi-orchestrator.steps");
-export const stepHandlers: Map<number, StepHandler> = ((globalThis as Record<symbol, Map<number, StepHandler> | undefined>)[STEPS] ??= new Map());
+export const stepHandlers = processState("pi-orchestrator.steps", () => new Map<number, StepHandler>());
 export function setStepHandler(conversationId: number, handler: StepHandler | undefined) {
   if (handler) stepHandlers.set(conversationId, handler);
   else stepHandlers.delete(conversationId);
