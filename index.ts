@@ -407,7 +407,8 @@ export default function (pi: ExtensionAPI) {
     advancePlan(owner, "complete_step", id);
     if (owner.phase !== "review") {
       await settle(ctx);
-      pi.sendMessage({ customType: "pi-orchestrator", details: { title: `✓ ${id} done · ${planLine(owner)}` }, content: `Step ${id} done · ${planLine(owner)}\nEvidence: ${brief(call.evidence, 300)}`, display: true }, { triggerTurn: false });
+      // Not drawn: the checklist above the editor is the progress view. The planner reads the message with its next turn.
+      pi.sendMessage({ customType: "pi-orchestrator", content: `Step ${id} done · ${planLine(owner)}\nEvidence: ${brief(call.evidence, 300)}`, display: false }, { triggerTurn: false });
       return progress(owner);
     }
     executionApproved = false; announced = "review"; reconcileMode(); await settle(ctx);
@@ -696,8 +697,8 @@ export default function (pi: ExtensionAPI) {
         if (await save({ ...config, enabled: rest[0] === "on" })) ctx.ui.notify(`Orchestrator in new sessions: ${rest[0]}.`, "info");
         return;
       }
-      if (action === "on") { await setEnabled(true, ctx); ctx.ui.notify(config.autoApprove ? "Plan mode enabled. Record a plan with orchestrator_plan; it then runs at once." : "Plan mode enabled. Create a plan, inspect it, then use /orchestrator approve.", "info"); return; }
       if (action === "on" && enabled) { ctx.ui.notify("Plan mode is already enabled; nothing changed.", "info"); return; }
+      if (action === "on") { await setEnabled(true, ctx); ctx.ui.notify(config.autoApprove ? "Plan mode enabled. Record a plan with orchestrator_plan; it then runs at once." : "Plan mode enabled. Create a plan, inspect it, then use /orchestrator approve.", "info"); return; }
       ctx.ui.notify("Usage: /orchestrator on|off|status|approve|log [limit] [before]|models|planner|executor|auto on|off|default on|off", "info");
     },
   });

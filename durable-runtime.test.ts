@@ -72,12 +72,12 @@ async function orchestratorHarness(config?: Config) {
   const models: Record<string, any> = { "s/own": { provider: "s", id: "own" }, "a/plan": { provider: "a", id: "plan" }, "b/run": faux.getModel() };
   const renderers: Record<string, Function> = {};
   let releaseModelGate: (() => void) | undefined;
-  const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; triggerTurn?: boolean; details?: any }[], failing: new Set<string>(), widget: undefined as string[] | undefined, throwOnSwitch: false, gate: undefined as Promise<void> | undefined, waiting: 0, thinking: "medium", confirm: async () => true };
+  const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; triggerTurn?: boolean; display?: boolean; details?: any }[], failing: new Set<string>(), widget: undefined as string[] | undefined, throwOnSwitch: false, gate: undefined as Promise<void> | undefined, waiting: 0, thinking: "medium", confirm: async () => true };
   let active = ["read", "bash", "edit", "ffgrep", "docs_lookup"];
   const pi = {
     on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
     getAllTools: () => ["read", "bash", "edit", "ffgrep", "docs_lookup", "codemode", "orchestrator_plan", "orchestrator_review", "orchestrator_message", "teamwork_workflow"].map((name) => ({ name, ...(name === "docs_lookup" ? { annotations: { readOnlyHint: true } } : {}), ...(name === "codemode" ? { reachesTools: () => "all" } : {}) })),
-    getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: (message: any, options: any) => { state.sent.push({ content: message.content, deliverAs: options?.deliverAs, triggerTurn: options?.triggerTurn, details: message.details }); }, registerMessageRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, registerEntryRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, appendEntry: (type: string, data: unknown) => { state.entries.push({ type, data }); },
+    getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: (message: any, options: any) => { state.sent.push({ content: message.content, deliverAs: options?.deliverAs, triggerTurn: options?.triggerTurn, display: message.display, details: message.details }); }, registerMessageRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, registerEntryRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, appendEntry: (type: string, data: unknown) => { state.entries.push({ type, data }); },
     setModel: async (next: any) => { if (state.gate) { state.waiting++; await state.gate; } if (state.throwOnSwitch) throw new Error("switch broke"); if (state.failing.has(`${next.provider}/${next.id}`)) return false; state.model = next; return true; },
     getSettings: () => ({}), getThinkingLevel: () => state.thinking, setThinkingLevel: (level: string) => { state.thinking = level; },
   };
@@ -529,7 +529,8 @@ test("the last step hands the plan to the planner, and only its review can finis
     await assert.rejects(h.review("resume"), /already executing/);
     await done("one");
     const shown = h.state.sent.at(-1)!;
-    assert.deepEqual([shown.triggerTurn, shown.details.title], [false, "\u2713 one done · 1/2 done · \u25cf two"], "a step is a short line that starts no turn");
+    assert.deepEqual([shown.triggerTurn, shown.display, shown.details], [false, false, undefined], "a step starts no turn and has no box of its own: the checklist shows it");
+    assert.equal(shown.content, "Step one done · 1/2 done · \u25cf two\nEvidence: e", "the planner still reads the step and its evidence");
     await done("two");
     const review = h.state.sent.at(-1)!;
     assert.match(review.content, /^\[plan review\] Every step is done/);
