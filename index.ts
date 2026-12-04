@@ -7,9 +7,9 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
 import { advancePlan, applyRow, approvePlan, brief, hasOpenStep, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, phaseNote, phaseOf, readConfig, resumePlan, roleFor, rowValue, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
 import { abortExecutor, closeRuntime, executorActivity, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
-import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "./durable-runtime.ts";
-import { invalidateWorkerMcp } from "./mcp-tools.ts";
-import { codemodeOf } from "./worker-codemode.ts";
+import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "pi-durable-shared/durable-runtime";
+import { invalidateWorkerMcp } from "pi-durable-shared/mcp-tools";
+import { codemodeOf, configureWorkerCodemode } from "pi-durable-shared/worker-codemode";
 
 const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_message"];
 /** The tools that only make sense inside a plan; /orchestrator off takes them away again. */
@@ -686,6 +686,6 @@ export default function (pi: ExtensionAPI) {
   });
   pi.on("mcp_servers_change", () => { invalidateWorkerMcp(); });
   // A session switch or reload removes every extension footer; the next show installs it again.
-  pi.on("session_start", (_event, ctx) => { stopActivity(); repaint = undefined; announced = undefined; footerShown = false; fresh = false; startupError = undefined; watchCancel.cancel(); watchCancel = withCancel(BACKGROUND_CONTEXT); current = ctx; loadConfig(ctx); const gen = ++generation; initialized = false; initializing = undefined; runtime = undefined; starting = ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => { if (gen === generation) { startupError = error; reportError(ctx, error); } }); });
+  pi.on("session_start", (_event, ctx) => { configureWorkerCodemode(codemodeOf(pi.getSettings() as never)); stopActivity(); repaint = undefined; announced = undefined; footerShown = false; fresh = false; startupError = undefined; watchCancel.cancel(); watchCancel = withCancel(BACKGROUND_CONTEXT); current = ctx; loadConfig(ctx); const gen = ++generation; initialized = false; initializing = undefined; runtime = undefined; starting = ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => { if (gen === generation) { startupError = error; reportError(ctx, error); } }); });
   pi.on("session_shutdown", async (event, ctx) => { generation++; stopActivity(); repaint = undefined; watchCancel.cancel(); watching.clear(); if (plan?.executor) setStepHandler(plan.executor.conversationId, undefined); current = undefined; if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {}); if (event.reason !== "reload") { activeRuntimeCtx = undefined; await closeRuntime(ctx); runtime = undefined; initialized = false; initializing = undefined; } });
 }

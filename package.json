@@ -12,6 +12,7 @@
     "@earendil-works/pi-codemode": "1.8.0",
     "@earendil-works/pi-durable": "1.8.0",
     "@earendil-works/pi-mcp": "1.8.0",
+    "pi-durable-shared": "github:minhtri2710/pi-durable-shared",
     "proper-lockfile": "4.1.2"
   },
   "peerDependencies": {

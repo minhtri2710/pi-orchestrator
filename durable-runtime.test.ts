@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc } from "@earendil-works/pi-durable";
-import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "./durable-runtime.ts";
+import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "pi-durable-shared/durable-runtime";
 import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -43,35 +43,6 @@ function context(sessionId: string) {
     modelRegistry: { getAll: () => [], getProvider: () => undefined },
   } as any;
 }
-
-test("no-session runtime uses memory storage and shares concurrent opens", async () => {
-  const ctx = context(`memory-${crypto.randomUUID()}`);
-  assert.equal(await hasDurableRuntime(ctx, "pi-orchestrator"), false);
-  const [first, second] = await Promise.all([getDurableRuntime(ctx, "pi-orchestrator"), getDurableRuntime(ctx, "pi-orchestrator")]);
-  assert.equal(first.harness, second.harness);
-  assert.equal(await hasDurableRuntime(ctx, "pi-orchestrator"), true);
-  await first.harness.commit(async (tx) => { (await tx.doc(TestState)).value = 7; }, BACKGROUND_CONTEXT);
-  assert.equal((await second.harness.snapshot(TestState, BACKGROUND_CONTEXT))?.value, 7);
-  await closeDurableRuntime(ctx, "pi-orchestrator");
-  assert.equal(await hasDurableRuntime(ctx, "pi-orchestrator"), false);
-});
-
-test("an open or close in flight is shared with another copy of the module, as after a /reload", async () => {
-  const copy = "./durable-runtime.ts?copy";
-  const other: typeof import("./durable-runtime.ts") = await import(copy);
-  const ctx = context(`memory-${crypto.randomUUID()}`);
-  const opening = getDurableRuntime(ctx, "pi-orchestrator");
-  assert.equal(await other.hasDurableRuntime(ctx, "pi-orchestrator"), true);
-  await opening;
-  await other.closeDurableRuntime(ctx, "pi-orchestrator");
-  assert.equal(await hasDurableRuntime(ctx, "pi-orchestrator"), false);
-  // A close from the other copy while this one is still opening wins: the opener is refused, never handed a closed one.
-  const reopening = getDurableRuntime(ctx, "pi-orchestrator");
-  await other.closeDurableRuntime(ctx, "pi-orchestrator");
-  await assert.rejects(reopening, /closed while opening/);
-  assert.equal(await hasDurableRuntime(ctx, "pi-orchestrator"), false);
-  assert.equal(await other.hasDurableRuntime(ctx, "pi-orchestrator"), false);
-});
 
 test("a step call through the tool of an older copy of executor.ts reaches the handler a newer copy registered, as after a /reload", async () => {
   const [olderCopy, newerCopy] = ["./executor.ts?older", "./executor.ts?newer"];
