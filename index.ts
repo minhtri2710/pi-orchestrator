@@ -6,7 +6,7 @@ import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
 import { advancePlan, applyRow, approvePlan, brief, hasOpenStep, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, phaseNote, phaseOf, readConfig, resumePlan, roleFor, rowValue, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
-import { abortExecutor, closeRuntime, executorActivity, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
+import { abortExecutor, closeRuntime, executorActivity, executorLog, hasGuards, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { invalidateWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
@@ -140,6 +140,11 @@ export default function (pi: ExtensionAPI) {
   let startupError: unknown;
   let current: ExtensionContext | undefined;
   let activeRuntimeCtx: ExtensionContext | undefined;
+  /** The session a /reload last shut down: its runtime is adopted by the instance that follows, never closed by a stale load. */
+  let reloadedSession: string | undefined;
+  let warnedNoGuards = false;
+  /** Auto-approval runs a plan unasked only where pi-guards gates the executor; otherwise a person approves it. */
+  const autoRuns = () => config.autoApprove && hasGuards();
   let watchCancel = withCancel(BACKGROUND_CONTEXT);
   /** Submissions whose end a watcher in this process is waiting for. */
   const watching = new Set<number>();
@@ -431,7 +436,12 @@ export default function (pi: ExtensionAPI) {
     }
     const next = await openRuntime(ctx);
     const saved = await next.harness.snapshot(OrchestratorState, BACKGROUND_CONTEXT);
-    if (gen !== generation) { await closeRuntime(ctx).catch(() => {}); return; }
+    if (gen !== generation) {
+      // A reload keeps the session, and the instance that follows has adopted this very runtime: closing it would end its executor.
+      const id = ctx.sessionManager.getSessionId();
+      if (reloadedSession !== id && current?.sessionManager.getSessionId() !== id) await closeRuntime(ctx).catch(() => {});
+      return;
+    }
     runtime = next;
     activeRuntimeCtx = ctx;
     plan = saved?.plan ?? undefined;
@@ -442,8 +452,8 @@ export default function (pi: ExtensionAPI) {
     // With auto-approval nobody would grant it again, so a plan executing keeps its executor, which the harness resumed, and a plan in review stays with the planner.
     loadConfig(ctx);
     let revoked = false;
-    if (plan && !config.autoApprove) { revoked = plan.approved; plan.approved = false; }
-    executionApproved = Boolean(enabled && config.autoApprove && plan?.approved && plan.phase === "execute");
+    if (plan && !autoRuns()) { revoked = plan.approved; plan.approved = false; }
+    executionApproved = Boolean(enabled && autoRuns() && plan?.approved && plan.phase === "execute");
     reconcileMode();
     const held = originalModel;
     try { await applyRole(ctx); } catch (error) { ctx.ui.notify(`Orchestrator could not switch models: ${error instanceof Error ? error.message : String(error)}`, "warning"); }
@@ -549,7 +559,8 @@ export default function (pi: ExtensionAPI) {
       // A plan recorded over a running one stops its executor.
       endExecutor(ctx);
       plan = value; enabled = true; executionApproved = false; reconcileMode(); await settle(ctx);
-      if (!config.autoApprove) return { content: [{ type: "text", text: `Plan ${value.id} recorded (${value.steps.length} steps).\n\nAwaiting explicit user approval via /orchestrator approve. Do not start executing.` }], details: structuredClone(value) };
+      if (config.autoApprove && !hasGuards() && !warnedNoGuards) { warnedNoGuards = true; ctx.ui.notify("pi-guards is not installed, so nothing gates the executor's commands: plans wait for /orchestrator approve even with auto-approval on.", "warning"); }
+      if (!autoRuns()) return { content: [{ type: "text", text: `Plan ${value.id} recorded (${value.steps.length} steps).\n\nAwaiting explicit user approval via /orchestrator approve. Do not start executing.` }], details: structuredClone(value) };
       if (plan !== value || !enabled) throw new Error("The plan was replaced or plan mode ended while it was being recorded; record it again.");
       await startExecution(ctx, value);
       return { content: [{ type: "text", text: `Plan ${value.id} recorded (${value.steps.length} steps).\n\nAuto-approved. The executor runs it in a session of its own, on its own model; its steps appear in the checklist and /orchestrator log shows its work. Do not execute the plan yourself: answer the user, and the executor's review message will reach you.` }], details: structuredClone(value) };
@@ -579,7 +590,7 @@ export default function (pi: ExtensionAPI) {
       }
       if (params.action === "replan") {
         executionApproved = false; endExecutor(ctx); plan = undefined; reconcileMode(); await settle(ctx);
-        const next = config.autoApprove ? "Record the revised plan with orchestrator_plan; it runs once recorded." : "A new plan needs /orchestrator approve.";
+        const next = autoRuns() ? "Record the revised plan with orchestrator_plan; it runs once recorded." : "A new plan needs /orchestrator approve.";
         return { content: [{ type: "text", text: `Plan ${owner.id} discarded; the executor stopped. Evidence: ${params.evidence}\n${next}` }], details: structuredClone(owner) };
       }
       advancePlan(owner, params.action);
@@ -686,11 +697,12 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       if (action === "on") { await setEnabled(true, ctx); ctx.ui.notify(config.autoApprove ? "Plan mode enabled. Record a plan with orchestrator_plan; it then runs at once." : "Plan mode enabled. Create a plan, inspect it, then use /orchestrator approve.", "info"); return; }
+      if (action === "on" && enabled) { ctx.ui.notify("Plan mode is already enabled; nothing changed.", "info"); return; }
       ctx.ui.notify("Usage: /orchestrator on|off|status|approve|log [limit] [before]|models|planner|executor|auto on|off|default on|off", "info");
     },
   });
   pi.on("mcp_servers_change", () => { invalidateWorkerMcp(); });
   // A session switch or reload removes every extension footer; the next show installs it again.
   pi.on("session_start", (_event, ctx) => { configureWorkerCodemode(codemodeOf(pi.getSettings() as never)); stopActivity(); repaint = undefined; announced = undefined; footerShown = false; fresh = false; startupError = undefined; watchCancel.cancel(); watchCancel = withCancel(BACKGROUND_CONTEXT); current = ctx; loadConfig(ctx); const gen = ++generation; initialized = false; initializing = undefined; runtime = undefined; starting = ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => { if (gen === generation) { startupError = error; reportError(ctx, error); } }); });
-  pi.on("session_shutdown", async (event, ctx) => { generation++; stopActivity(); repaint = undefined; watchCancel.cancel(); watching.clear(); if (plan?.executor) setStepHandler(plan.executor.conversationId, undefined); current = undefined; if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {}); if (event.reason !== "reload") { activeRuntimeCtx = undefined; await closeRuntime(ctx); runtime = undefined; initialized = false; initializing = undefined; } });
+  pi.on("session_shutdown", async (event, ctx) => { generation++; reloadedSession = event.reason === "reload" ? ctx.sessionManager.getSessionId() : undefined; stopActivity(); repaint = undefined; watchCancel.cancel(); watching.clear(); if (plan?.executor) setStepHandler(plan.executor.conversationId, undefined); current = undefined; if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {}); if (event.reason !== "reload") { activeRuntimeCtx = undefined; await closeRuntime(ctx); runtime = undefined; initialized = false; initializing = undefined; } });
 }

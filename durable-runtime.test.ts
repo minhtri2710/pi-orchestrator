@@ -34,6 +34,11 @@ process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
 initTheme("dark");
 const setConfig = (config: Config = { autoApprove: false }) => writeConfig(join(AGENT_DIR, "pi-orchestrator.json"), config);
 
+// pi-guards is what lets auto-approval start an executor; these tests stand in for it, and one removes it.
+const GUARDS_KEY = Symbol.for("pi-guards.host");
+const guardsStub = { version: 1, extensions: () => [], opened: () => {}, closed: () => {} };
+(globalThis as Record<symbol, unknown>)[GUARDS_KEY] = guardsStub;
+
 const TestState = defineDoc<{ value: number }>({ kind: "orchestrator.runtime-test", version: 1, scope: "session", initial: () => ({ value: 0 }), checkpointWhen: () => false });
 
 function context(sessionId: string) {
@@ -405,6 +410,46 @@ test("a command waits for the default plan mode to finish opening", async () => 
     await h.run("status", fresh);
     assert.match(h.state.notes.at(-1)!, /Plan mode enabled; no plan yet/);
   } finally { await h.run("off"); await h.close(); }
+});
+
+test("without pi-guards, auto-approval does not start the executor: the plan waits for /orchestrator approve, with one warning", async () => {
+  const h = await orchestratorHarness({ autoApprove: true });
+  delete (globalThis as Record<symbol, unknown>)[GUARDS_KEY];
+  try {
+    await h.run("on");
+    await h.plan();
+    await h.plan();
+    assert.equal(await h.blocked(), true, "not executing");
+    assert.equal(h.state.notes.filter((note) => /pi-guards is not installed/.test(note)).length, 1);
+  } finally { (globalThis as Record<symbol, unknown>)[GUARDS_KEY] = guardsStub; await h.run("off"); await h.close(); }
+});
+
+test("/orchestrator on when plan mode is already on changes nothing and says so", async () => {
+  const h = await orchestratorHarness();
+  try {
+    await h.run("on");
+    await h.plan();
+    h.state.notes.length = 0;
+    await h.run("on");
+    assert.deepEqual(h.state.notes, ["Plan mode is already enabled; nothing changed."]);
+    assert.equal(await h.blocked(), true);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("a load cut short by a reload does not close the runtime the next instance adopted", async () => {
+  const { hasDurableRuntime } = await import("@minhtri2710/pi-durable-shared/durable-runtime");
+  const h = await orchestratorHarness();
+  const reloaded = h.make();
+  try {
+    // A runtime exists for the session, so each start-up load opens it.
+    await h.run("on", reloaded);
+    await h.plan(reloaded);
+    h.handlers.session_start({}, reloaded);
+    await h.shutdown("reload", reloaded);
+    h.handlers.session_start({}, reloaded);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(await hasDurableRuntime(reloaded, "pi-orchestrator"), true, "the adopted runtime is still open");
+  } finally { await h.shutdown("quit", reloaded); await h.close(); }
 });
 
 test("a reload retires the old instance's pending session work", async () => {

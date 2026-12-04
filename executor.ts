@@ -25,6 +25,9 @@ export type StepCall = { action: "complete_step" | "replan" | "ask"; stepId?: st
 type GuardsHost = { version: 1; extensions(host: string): readonly Extension[]; opened(host: string, harness: unknown, signals: typeof defineSignal): void; closed(host: string): void };
 const guards = () => { const host = (globalThis as Record<symbol, GuardsHost | undefined>)[Symbol.for("pi-guards.host")]; return host?.version === 1 ? host : undefined; };
 
+/** Whether pi-guards is installed, the only gate on what the executor runs. */
+export const hasGuards = () => guards() !== undefined;
+
 export type StepHandler = (call: StepCall) => Promise<string>;
 /**
  * The executor conversations' step handlers, keyed by conversation: a call is answered only by the handler of the conversation it comes from.
