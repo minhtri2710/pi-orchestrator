@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { writeConfig, type Config } from "./orchestrator-utils.ts";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 
 // The executor runs on a faux model that hangs until it is aborted, so a test steers the plan through the executor's orchestrator_step handler.
 const hangFor = (hung: { started: number; aborted: number }) => (_c: unknown, options?: { signal?: AbortSignal }) => new Promise<never>((_resolve, reject) => {
@@ -83,7 +83,7 @@ async function orchestratorHarness(config?: Config) {
   let active = ["read", "bash", "edit", "ffgrep", "docs_lookup"];
   const pi = {
     on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
-    getAllTools: () => ["read", "bash", "edit", "ffgrep", "docs_lookup", "codemode", "orchestrator_plan", "orchestrator_review", "teamwork_workflow"].map((name) => ({ name, ...(name === "docs_lookup" ? { annotations: { readOnlyHint: true } } : {}), ...(name === "codemode" ? { reachesTools: () => "all" } : {}) })),
+    getAllTools: () => ["read", "bash", "edit", "ffgrep", "docs_lookup", "codemode", "orchestrator_plan", "orchestrator_review", "orchestrator_message", "teamwork_workflow"].map((name) => ({ name, ...(name === "docs_lookup" ? { annotations: { readOnlyHint: true } } : {}), ...(name === "codemode" ? { reachesTools: () => "all" } : {}) })),
     getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: (message: any, options: any) => { state.sent.push({ content: message.content, deliverAs: options?.deliverAs, triggerTurn: options?.triggerTurn, details: message.details }); }, registerMessageRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, registerEntryRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, appendEntry: (type: string, data: unknown) => { state.entries.push({ type, data }); },
     setModel: async (next: any) => { if (state.gate) { state.waiting++; await state.gate; } if (state.throwOnSwitch) throw new Error("switch broke"); if (state.failing.has(`${next.provider}/${next.id}`)) return false; state.model = next; return true; },
     getSettings: () => ({}), getThinkingLevel: () => state.thinking, setThinkingLevel: (level: string) => { state.thinking = level; },
@@ -429,12 +429,12 @@ test("the orchestrator adds only its own tools, in every phase, and takes only t
   const h = await orchestratorHarness({ autoApprove: false, executor: EXEC });
   try {
     await h.run("on");
-    assert.deepEqual([...h.active()].sort(), ["bash", "docs_lookup", "edit", "ffgrep", "orchestrator_plan", "orchestrator_review", "read"]);
+    assert.deepEqual([...h.active()].sort(), ["bash", "docs_lookup", "edit", "ffgrep", "orchestrator_message", "orchestrator_plan", "orchestrator_review", "read"]);
     // As /config does: one tool off, one on. Nothing in the mode puts it back or removes the new one.
     h.setActive(h.active().filter((name) => name !== "ffgrep").concat("teamwork_workflow"));
     await h.plan();
     const kept = [...h.active()].sort();
-    assert.deepEqual(kept, ["bash", "docs_lookup", "edit", "orchestrator_plan", "orchestrator_review", "read", "teamwork_workflow"]);
+    assert.deepEqual(kept, ["bash", "docs_lookup", "edit", "orchestrator_message", "orchestrator_plan", "orchestrator_review", "read", "teamwork_workflow"]);
     await h.run("approve");
     await done("one");
     assert.deepEqual([...h.active()].sort(), kept, "execution and review change no tool");
@@ -720,5 +720,56 @@ test("/orchestrator status names a plan in review or finished as such, not as aw
     await h.review("finish");
     await h.run("status");
     assert.doesNotMatch(h.state.notes.at(-1)!, /approval required/);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("the executor asks the planner and waits: the question starts a planner turn, the plan stays approved, and the planner's message starts the executor again", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    h.faux.setResponses([fauxAssistantMessage(fauxToolCall("orchestrator_step", { action: "ask", evidence: "which port?" }), { stopReason: "toolUse" }), fauxAssistantMessage("waiting for the answer")]);
+    h.faux.appendResponses(Array.from({ length: 4 }, () => h.hang) as never);
+    await h.plan();
+    await until(() => h.state.sent.some((message) => /^\[executor question\]/.test(message.content)));
+    const question = h.state.sent.at(-1)!;
+    assert.match(question.content, /which port\?/);
+    assert.deepEqual([question.deliverAs, question.triggerTurn], ["followUp", true]);
+    // The turn that ended on the question is not a stop: no review, the plan keeps executing.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(h.state.sent.some((message) => /^\[plan review\]/.test(message.content)), false);
+    assert.equal(await h.blocked(), false);
+    await h.tools.orchestrator_message.execute("t", { text: "port 8080" }, undefined, undefined, h.ctx);
+    await until(() => h.hung.started === 1);
+    await h.run("status");
+    assert.match(h.state.notes.at(-1)!, /executor b\/run running/);
+    assert.equal(h.hung.aborted, 0);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("a question survives a reload with auto-approval: the plan keeps executing and is not turned into a review", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    h.faux.setResponses([fauxAssistantMessage(fauxToolCall("orchestrator_step", { action: "ask", evidence: "which port?" }), { stopReason: "toolUse" }), fauxAssistantMessage("waiting")]);
+    await h.plan();
+    await until(() => h.state.sent.some((message) => /^\[executor question\]/.test(message.content)));
+    await h.start();
+    assert.equal(await h.blocked(), false);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(h.state.sent.some((message) => /^\[plan review\]/.test(message.content)), false);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("orchestrator_message steers an executor that is running, and fails when no executor is", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    await assert.rejects(h.tools.orchestrator_message.execute("t", { text: "hi" }, undefined, undefined, h.ctx), /No executor is running/);
+    await h.plan();
+    await until(() => h.hung.started === 1);
+    const sent = await h.tools.orchestrator_message.execute("t", { text: "also update the README" }, undefined, undefined, h.ctx);
+    assert.match(sent.content[0].text, /^Sent/);
+    assert.equal(h.hung.aborted, 0, "a message steers the run; it does not abort it");
+    assert.equal(await h.blocked(), false);
+    await h.review("replan");
+    await until(() => h.hung.aborted >= 1);
+    await assert.rejects(h.tools.orchestrator_message.execute("t", { text: "hi" }, undefined, undefined, h.ctx), /No executor is running/);
   } finally { await h.run("off"); await h.close(); }
 });

@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 
 export type Step = { id: string; task: string; files?: string[]; verify?: string[]; replanIf?: string[]; status: "pending" | "running" | "done" | "blocked" };
 /** `executor` is where the plan executor conversation lives, so a restart finds it again; `model` is its model as the footer shows it. */
-export type Plan = { id: string; goal: string; steps: Step[]; approved: boolean; phase: "plan" | "execute" | "review" | "complete"; createdAt: string; executor?: { conversationId: number; submissionId: number; model: string } };
+export type Plan = { id: string; goal: string; steps: Step[]; approved: boolean; phase: "plan" | "execute" | "review" | "complete"; createdAt: string; executor?: { conversationId: number; submissionId: number; model: string; asking?: boolean } };
 export function validatePlanSteps(steps: readonly { id: string }[]): void {
   const seen = new Set<string>();
   for (const step of steps) {
@@ -61,7 +61,7 @@ export const MODE_GUIDANCE = ["Orchestrator mode runs a plan in phases: PLAN, EX
 /** The message that tells the model its phase. */
 export function phaseNote(kind: PhaseKind): string {
   const head = "[orchestrator phase] ";
-  if (kind === "execute") return head + ["You are the planner while the plan is in Orchestrator EXECUTE phase. The executor runs it in a session of its own, on its own model.", "- Answer the user. Do not edit files or run commands that change anything: the executor works in this directory.", "- The executor reports each step; a [plan review] message reaches you when it finishes or stops.", "- To change course now, call orchestrator_plan or orchestrator_review(replan)."].join("\n");
+  if (kind === "execute") return head + ["You are the planner while the plan is in Orchestrator EXECUTE phase. The executor runs it in a session of its own, on its own model.", "- Answer the user. Do not edit files or run commands that change anything: the executor works in this directory.", "- The executor reports each step; a [plan review] message reaches you when it finishes or stops.", "- To pass the user's words or your own guidance to the executor, call orchestrator_message; it reaches the executor at once. A [executor question] message is the executor asking you: answer it with orchestrator_message.", "- To change course now, call orchestrator_plan or orchestrator_review(replan)."].join("\n");
   if (kind === "review") return head + ["You are in Orchestrator REVIEW phase (planner).", "- Check the executor evidence against the goal and each step verify criteria.", "- Do not edit files or run commands that change anything in this phase; the executor does the work.", "- Call orchestrator_review(finish) only when everything is proven. If steps remain and the work is on track, call orchestrator_review(resume).", "- Otherwise record corrective steps with orchestrator_plan, or call orchestrator_review(replan)."].join("\n");
   return head + ["You are in Orchestrator PLAN phase.", "- A pure question or code explanation: answer directly, without orchestrator_plan.", "- A single small task (a review, running a command, a small fix): do it directly, without a plan.", "- A multi-step or risky change: inspect first with read-only tools, then call orchestrator_plan with files, verify, and replanIf; change nothing before the plan is recorded."].join("\n");
 }
