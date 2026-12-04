@@ -24,6 +24,7 @@ export function approvePlan(value: Plan): Plan {
   value.phase = "execute";
   return value;
 }
+/** Moves a plan on: a step done, the plan finished, or (only when execution fails to start) back to the plan phase with its unfinished steps pending. A replan by the planner or the executor discards the plan instead. */
 export function advancePlan(value: Plan, action: "complete_step" | "replan" | "finish", stepId?: string): Plan {
   if (action === "complete_step") {
     const step = value.steps.find((item) => item.id === stepId);
@@ -111,7 +112,7 @@ export function recordedLine(value: Plan): string {
 /** What an orchestrator_review call did, in one line. */
 export function reviewLine(action: string | undefined, value: Plan): string {
   if (action === "resume") return `Resumed · ${planLine(value)}`;
-  if (action === "replan") return "Replan · back to the planner";
+  if (action === "replan") return "Replan · plan discarded";
   if (action === "finish") return `Plan finished · ${planLine(value)}`;
   return planLine(value);
 }

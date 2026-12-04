@@ -65,7 +65,7 @@ test("the checklist shows what is left within nine lines, and planLine says wher
   assert.deepEqual(checklist(reviewing), ["Plan · 2/2 done · change · in review"]);
   assert.equal(recordedLine(fixture()), "Plan recorded · 2 steps · auto-approved · 0/2 done");
   assert.equal(reviewLine("resume", plan), "Resumed · 1/2 done · \u25cf two · stopped");
-  assert.equal(reviewLine("replan", plan), "Replan · back to the planner");
+  assert.equal(reviewLine("replan", plan), "Replan · plan discarded");
   plan.phase = "complete";
   assert.equal(checklist(plan), undefined);
   assert.equal(checklist(undefined), undefined);

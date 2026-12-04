@@ -620,13 +620,19 @@ test("auto-approval starts the executor at once while the session stays on the p
     assert.equal(h.hung.aborted, 0);
     await h.run("log");
     assert.match(h.state.notes.at(-1)!, /Execute the approved plan now/);
-    await h.review("replan");
-    assert.equal(await h.blocked(), true);
+    const discarded = await h.review("replan");
+    assert.match(discarded.content[0].text, /^Plan plan-\S+ discarded; the executor stopped\. Evidence: e\nRecord the revised plan with orchestrator_plan/);
+    assert.equal(await h.blocked(), true, "plan mode stays on");
     await until(() => h.hung.aborted === 1);
+    assert.equal(h.state.widget, undefined, "the checklist of the discarded plan is gone");
+    await h.run("status");
+    assert.match(h.state.notes.at(-1)!, /Plan mode enabled; no plan yet/);
+    await assert.rejects(h.review("replan"), /There is no active plan/);
+    assert.match((await beforeRequest(h)).note!, /PLAN phase/);
     await h.plan();
     assert.equal(await h.blocked(), false);
     await h.run("auto off");
-    await h.review("replan");
+    assert.match((await h.review("replan")).content[0].text, /A new plan needs \/orchestrator approve\./);
     await h.plan();
     assert.equal(await h.blocked(), true, "with auto off a plan waits for /orchestrator approve");
   } finally { await h.run("off"); await h.close(); }
@@ -646,7 +652,14 @@ test("off, a replan from the executor and a new plan each stop the executor", as
         const sent = h.state.sent.at(-1)!;
         assert.match(sent.content, /^\[plan replan\] The executor asks for a replan: assumption broke/);
         assert.deepEqual([sent.deliverAs, sent.triggerTurn], ["followUp", true]);
-        assert.equal(await h.blocked(), true);
+        assert.match(sent.content, /Discarded plan:[\s\S]*\[running\] /, "the planner still sees the old plan");
+        assert.equal(await h.blocked(), true, "plan mode stays on");
+        assert.equal(h.state.widget, undefined, "the checklist of the discarded plan is gone");
+        await h.run("status");
+        assert.match(h.state.notes.at(-1)!, /Plan mode enabled; no plan yet/);
+        await assert.rejects(h.review("replan"), /There is no active plan/);
+        await h.plan();
+        assert.equal(await h.blocked(), false, "the next plan runs");
       }
     } finally { await h.run("off"); await h.close(); }
   }
