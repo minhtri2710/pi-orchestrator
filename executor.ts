@@ -1,14 +1,14 @@
 import { Type } from "typebox";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { defineExtension, defineSignal, defineTool, type CompactionSettings, type ConversationId, type EntryId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
-import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { SearchTools } from "./search-tools.ts";
 import { holdWorkerMcp, releaseWorkerMcp, workerMcp } from "./mcp-tools.ts";
 import { codemodeAgent, holdWorkerCodemode, releaseWorkerCodemode, workerCodemode, type WorkerCodemode } from "./worker-codemode.ts";
 import { projectRules } from "./project-rules.ts";
-import { closeDurableRuntime, getDurableRuntime, isOpen, type DurableRuntime } from "./durable-runtime.ts";
+import { preview } from "./orchestrator-utils.ts";
+import { closeDurableRuntime, getDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "./durable-runtime.ts";
 
 /**
  * The executor is a conversation of its own in the orchestrator's durable runtime, with the tools a swarm worker has.
@@ -24,17 +24,20 @@ export type StepCall = { action: "complete_step" | "replan" | "ask"; stepId?: st
 type GuardsHost = { version: 1; extensions(host: string): readonly Extension[]; opened(host: string, harness: unknown, signals: typeof defineSignal): void; closed(host: string): void };
 const guards = () => { const host = (globalThis as Record<symbol, GuardsHost | undefined>)[Symbol.for("pi-guards.host")]; return host?.version === 1 ? host : undefined; };
 
-// shortcut: one orchestrator session per process takes the executor's steps, as the board of pi-swarm keeps one per session; key this by session when Pi runs several at once.
-const STEP = Symbol.for("pi-orchestrator.step");
-type StepHandler = (call: StepCall) => Promise<string>;
-export function setStepHandler(handler: StepHandler | undefined) { (globalThis as Record<symbol, StepHandler | undefined>)[STEP] = handler; }
+export type StepHandler = (call: StepCall) => Promise<string>;
+/** The executor conversations' step handlers, keyed by conversation: a call is answered only by the handler of the conversation it comes from. */
+export const stepHandlers = new Map<number, StepHandler>();
+export function setStepHandler(conversationId: number, handler: StepHandler | undefined) {
+  if (handler) stepHandlers.set(conversationId, handler);
+  else stepHandlers.delete(conversationId);
+}
 const stepTool = defineTool({
   name: "orchestrator_step",
   description: "Record progress on the plan you were given. complete_step marks the running step done, only after you verified it with real commands or checks, and starts the next one; replan reports that a replan condition triggered or an assumption broke, which hands the plan back to the planner; ask sends the planner a question (in evidence) when you need a decision or information you cannot get yourself, and you then end your turn: the answer arrives as a new message and the plan stays approved.",
   parameters: Type.Object({ action: Type.Union([Type.Literal("complete_step"), Type.Literal("replan"), Type.Literal("ask")]), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
   structuredOutputSchema: Type.Object({ result: Type.String() }),
-  async execute(args) {
-    const handler = (globalThis as Record<symbol, StepHandler | undefined>)[STEP];
+  async execute(args, api) {
+    const handler = stepHandlers.get(api.conversationId);
     if (!handler) throw new Error("The orchestrator is not running in this Pi process");
     const result = await handler(args as StepCall);
     return { output: [{ type: "text", text: result }], structuredOutput: { result } };
@@ -49,7 +52,7 @@ export async function openRuntime(ctx: ExtensionContext): Promise<DurableRuntime
   holdWorkerMcp(holder(ctx)); holdWorkerCodemode(holder(ctx));
   try {
     const mcp = (await workerMcp()).extensions;
-    const extensions = [CodingTools, SearchTools, ...mcp, workerCodemode(), StepTools, ...(guards()?.extensions(HOST) ?? [])] as Extension<ToolRegistration>[];
+    const extensions = [await workerCodingTools(), SearchTools, ...mcp, workerCodemode(), StepTools, ...(guards()?.extensions(HOST) ?? [])] as Extension<ToolRegistration>[];
     const runtime = await getDurableRuntime(ctx, "pi-orchestrator", extensions, { afterFailedRun: "continue" });
     if (!isOpen(ctx, "pi-orchestrator", runtime)) throw new Error("Durable orchestrator runtime closed");
     // Every call: an instance of pi-guards started by /reload knows no harness until told, and the same one is a no-op.
@@ -83,9 +86,16 @@ export type ExecutorSettings = { model: { provider: string; modelId: string }; t
 const textOf = (model: readonly { content: unknown }[] | undefined) => model?.flatMap((message) => typeof message.content === "string" ? [message.content] : (message.content as { type: string; text?: string }[]).filter((part) => part.type === "text").map((part) => part.text ?? "")).join("\n") ?? "";
 
 /** Creates the executor's conversation and gives it the plan as its first input. */
-export async function startExecutor(runtime: DurableRuntime, cwd: string, settings: ExecutorSettings, content: string, requestId: string): Promise<ExecutorRef> {
+export async function startExecutor(runtime: DurableRuntime, cwd: string, settings: ExecutorSettings, content: string, requestId: string, onStep?: StepHandler): Promise<ExecutorRef> {
   const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: settings.model, thinkingLevel: settings.thinking as never, cwd, maxTurns: MAX_TURNS, compaction: settings.compaction ?? null, ...codemodeAgent(settings.codemode).agent, instructions: executorInstructions(cwd) } } as never, BACKGROUND_CONTEXT);
-  return { conversationId: conversation.id as number, submissionId: await admit(runtime, conversation.id as number, content, requestId, false) };
+  const conversationId = conversation.id as number;
+  if (onStep) setStepHandler(conversationId, onStep);
+  try {
+    return { conversationId, submissionId: await admit(runtime, conversationId, content, requestId, false) };
+  } catch (error) {
+    if (onStep) setStepHandler(conversationId, undefined);
+    throw error;
+  }
 }
 
 async function admit(runtime: DurableRuntime, conversationId: number, content: string, requestId: string | undefined, steer: boolean): Promise<number> {
@@ -103,19 +113,21 @@ async function admit(runtime: DurableRuntime, conversationId: number, content: s
 export const sendToExecutor = (runtime: DurableRuntime, ref: ExecutorRef, content: string) => admit(runtime, ref.conversationId, content, undefined, true);
 
 export async function abortExecutor(runtime: DurableRuntime, ref: ExecutorRef) {
+  setStepHandler(ref.conversationId, undefined);
   await (await runtime.harness.conversation(ref.conversationId as ConversationId, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT);
 }
 
 /** How a run of the executor ended: with an answer, because it was aborted, or without one. */
 export type Outcome = { status: "done" | "aborted" | "failed"; text: string };
 /** Waits for the run that the submission started. One watcher per submission in this process, however many starts or reloads ask. */
-export async function watchRun(runtime: DurableRuntime, ref: ExecutorRef, submissionId: number): Promise<Outcome | undefined> {
+export async function watchRun(runtime: DurableRuntime, ref: ExecutorRef, submissionId: number, stopContext: Context = BACKGROUND_CONTEXT): Promise<Outcome | undefined> {
   if (runtime.settling.has(submissionId)) return undefined;
   runtime.settling.add(submissionId);
   try {
     const submission = await runtime.harness.submission(submissionId as SubmissionId, BACKGROUND_CONTEXT);
     if (!submission) return { status: "failed", text: "The executor's run is missing" };
-    const settled = await submission.wait(BACKGROUND_CONTEXT);
+    const settled = await submission.wait(stopContext);
+    if (stopContext.abortSignal?.aborted) return undefined;
     if (settled.status === "done" && settled.answer !== undefined) {
       const conversation = await runtime.harness.conversation(ref.conversationId as ConversationId, BACKGROUND_CONTEXT);
       const entry = (await conversation?.entries({ minEntryId: settled.answer as EntryId, maxEntryId: settled.answer as EntryId }, 1, undefined, BACKGROUND_CONTEXT))?.items[0];
@@ -123,8 +135,24 @@ export async function watchRun(runtime: DurableRuntime, ref: ExecutorRef, submis
     }
     if (settled.status === "unanswered") return { status: settled.reason === "aborted" ? "aborted" : "failed", text: String(settled.reason) + (settled.detail !== undefined ? ": " + JSON.stringify(settled.detail) : "") };
     return { status: "failed", text: "The executor ended without an answer" };
-  } catch (error) { return { status: "failed", text: error instanceof Error ? error.message : String(error) }; }
+  } catch (error) {
+    if (stopContext.abortSignal?.aborted) return undefined;
+    return { status: "failed", text: error instanceof Error ? error.message : String(error) };
+  }
   finally { runtime.settling.delete(submissionId); }
+}
+
+/** What the executor did last: when its newest message landed and its newest tool call (name and a short preview of the arguments). */
+export type ExecutorActivity = { lastAt?: number; lastTool?: string };
+export async function executorActivity(runtime: DurableRuntime, ref: ExecutorRef): Promise<ExecutorActivity> {
+  const conversation = await runtime.harness.conversation(ref.conversationId as ConversationId, BACKGROUND_CONTEXT);
+  if (!conversation) return {};
+  const recent = (await conversation.entries({ order: "descending" }, 20, undefined, BACKGROUND_CONTEXT)).items;
+  // Newest first: an entry's messages are oldest first, so they are turned too.
+  const newest = recent.flatMap((entry) => [...entry.model ?? []].reverse());
+  const stamped = newest.find((message) => typeof (message as { timestamp?: unknown }).timestamp === "number") as { timestamp: number } | undefined;
+  const call = newest.flatMap((message) => message.role === "assistant" ? message.content.filter((part) => part.type === "toolCall").reverse() : []).at(0);
+  return { ...(stamped ? { lastAt: stamped.timestamp } : {}), ...(call ? { lastTool: call.name + " " + preview(JSON.stringify(call.arguments) ?? "") } : {}) };
 }
 
 /** The newest entries of the executor's conversation, oldest first; "before" reads the page before an entry. */

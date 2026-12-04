@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { advancePlan, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, resumePlan, roleFor, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
@@ -162,4 +162,16 @@ test("a role is provider/id with an optional thinking level, or off; the mode pi
   assert.equal(roleFor(true, roles), roles.planner);
   assert.equal(roleFor(false, roles), undefined);
   assert.equal(roleFor(true, { executor: roles.executor }), undefined);
+});
+
+test("writeConfig resolves symlinks instead of replacing the symlink with a regular file", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-orchestrator-link-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const target = join(dir, "real.json");
+  const link = join(dir, "pi-orchestrator.json");
+  writeFileSync(target, "{}\n");
+  symlinkSync(target, link);
+  writeConfig(link, { autoApprove: false, enabled: true });
+  assert.equal(lstatSync(link).isSymbolicLink(), true);
+  assert.deepEqual(readConfig(target), { autoApprove: false, enabled: true });
 });

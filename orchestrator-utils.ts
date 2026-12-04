@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { replaceControlCharacters } from "@earendil-works/pi-tui";
 
 export type Step = { id: string; task: string; files?: string[]; verify?: string[]; replanIf?: string[]; status: "pending" | "running" | "done" | "blocked" };
 /** `executor` is where the plan executor conversation lives, so a restart finds it again; `model` is its model as the footer shows it. */
@@ -79,6 +80,11 @@ export function brief(text: string, max = 60): string {
   const first = end < 0 ? flat : flat.slice(0, end + 1);
   return first.length > max ? `${first.slice(0, max - 1).trimEnd()}\u2026` : first;
 }
+/** Text on one line, control characters replaced, cut with an ellipsis past `max` characters. */
+export function preview(text: string, max = 60): string {
+  const flat = replaceControlCharacters(text.replace(/\s+/g, " ").trim());
+  return flat.length > max ? `${flat.slice(0, max - 1)}\u2026` : flat;
+}
 /** The part of a task before its first clause break (a sentence end, or , ; : and a space), cut with an ellipsis past `max` characters: what a step is about, in a few words. */
 export function clause(text: string, max = 60): string {
   const first = brief(text, Infinity);
@@ -145,13 +151,15 @@ export function readConfig(file: string): Config {
   return { autoApprove: raw.autoApprove as boolean | undefined ?? true, ...(raw.enabled !== undefined ? { enabled: raw.enabled as boolean } : {}), ...(planner ? { planner } : {}), ...(executor ? { executor } : {}) };
 }
 
-/** Written beside the file and renamed over it, so a crash or a second Pi never leaves half a file. */
+/** Written beside the file and renamed over it, so a crash or a second Pi never leaves half a file. Resolves symlinks first so symlinked configs update their target. */
 export function writeConfig(file: string, config: Config) {
-  mkdirSync(dirname(file), { recursive: true });
-  const temporary = `${file}.${randomUUID()}.tmp`;
+  let target = file;
+  try { target = realpathSync(file); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  mkdirSync(dirname(target), { recursive: true });
+  const temporary = `${target}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, { flag: "wx", mode: 0o600 });
-    renameSync(temporary, file);
+    renameSync(temporary, target);
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;
