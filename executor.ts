@@ -3,13 +3,13 @@ import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context"
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { defineExtension, defineSignal, defineTool, type CompactionSettings, type ConversationId, type EntryId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
-import { SearchTools } from "pi-durable-shared/search-tools";
-import { holdWorkerMcp, releaseWorkerMcp, workerMcp } from "pi-durable-shared/mcp-tools";
-import { codemodeAgent, holdWorkerCodemode, releaseWorkerCodemode, workerCodemode, type WorkerCodemode } from "pi-durable-shared/worker-codemode";
-import { processState } from "pi-durable-shared/process-state";
-import { projectRules } from "pi-durable-shared/project-rules";
+import { SearchTools } from "@minhtri2710/pi-durable-shared/search-tools";
+import { holdWorkerMcp, releaseWorkerMcp, workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
+import { codemodeAgent, holdWorkerCodemode, releaseWorkerCodemode, workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
+import { processState } from "@minhtri2710/pi-durable-shared/process-state";
+import { projectRules } from "@minhtri2710/pi-durable-shared/project-rules";
 import { preview } from "./orchestrator-utils.ts";
-import { closeDurableRuntime, getDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "pi-durable-shared/durable-runtime";
+import { closeDurableRuntime, getDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 
 /**
  * The executor is a conversation of its own in the orchestrator's durable runtime, with the tools a swarm worker has.

@@ -7,9 +7,9 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
 import { advancePlan, applyRow, approvePlan, brief, hasOpenStep, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, phaseNote, phaseOf, readConfig, resumePlan, roleFor, rowValue, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
 import { abortExecutor, closeRuntime, executorActivity, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
-import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "pi-durable-shared/durable-runtime";
-import { invalidateWorkerMcp } from "pi-durable-shared/mcp-tools";
-import { codemodeOf, configureWorkerCodemode } from "pi-durable-shared/worker-codemode";
+import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { invalidateWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
+import { codemodeOf, configureWorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 
 const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_message"];
 /** The tools that only make sense inside a plan; /orchestrator off takes them away again. */
