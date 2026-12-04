@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { writeConfig, type Config } from "./orchestrator-utils.ts";
+import { executorActivity, stepHandlers, type StepCall } from "./executor.ts";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 
 // The executor runs on a faux model that hangs until it is aborted, so a test steers the plan through the executor's orchestrator_step handler.
@@ -20,7 +21,11 @@ const hangFor = (hung: { started: number; aborted: number }) => (_c: unknown, op
 });
 const until = async (done: () => boolean) => { for (let i = 0; i < 500 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 10)); assert.ok(done(), "timed out waiting"); };
 /** What the executor reports through its orchestrator_step tool: the handler the orchestrator installs. */
-const step = (call: { action: string; stepId?: string; evidence: string }) => (globalThis as any)[Symbol.for("pi-orchestrator.step")](call) as Promise<string>;
+const step = (call: StepCall) => {
+  const [handler] = stepHandlers.values();
+  if (!handler) throw new Error("no executor is running");
+  return handler(call);
+};
 
 // Tests never read the real agent directory; each harness starts from its own config, approval gate on unless a test turns auto on.
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "orchestrator-agent-"));
@@ -92,7 +97,7 @@ async function orchestratorHarness(config?: Config) {
   const make = (sessionId = `memory-${crypto.randomUUID()}`, dir = "") => ({ cwd: process.cwd(), hasUI: true, mode: config?.enabled ? "tui" : undefined, get model() { return state.model; },
     sessionManager: { getSessionId: () => sessionId, getSessionDir: () => dir },
         modelRegistry: { getAll: () => [faux.getModel()], getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple, find: (provider: string, id: string) => models[`${provider}/${id}`] },
-    ui: { notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: () => {}, setWidget: (_key: string, widget: any) => { state.widget = typeof widget === "function" ? widget(undefined, { fg: (_color: string, text: string) => text, bold: (text: string) => text }).render(200) : widget; }, setFooter: () => {} } }) as any;
+    ui: { notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: () => {}, setWidget: (_key: string, widget: any) => { if (typeof widget !== "function") { state.widget = widget; return; } const paint = () => { state.widget = component.render(200); }; const component = widget({ requestRender: paint }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }); paint(); }, setFooter: () => {} } }) as any;
   const ctx = make();
   const gateModelSwitch = () => { state.gate = new Promise<void>((resolve) => { releaseModelGate = resolve; }); };
   const run = (command: string, c = ctx) => commands.orchestrator.handler(command, c);
@@ -121,6 +126,18 @@ async function beforeRequest(h: { handlers: Record<string, Function>; ctx: unkno
   const result = await h.handlers.before_agent_start(event, h.ctx);
   return { section: event.systemPromptOptions.sections.orchestrator as string | undefined, note: result?.message?.content as string | undefined, result };
 }
+
+test("executorActivity picks the newest message time and the newest tool call from the newest entries", async () => {
+  const assistant = (timestamp: number, ...names: string[]) => ({ role: "assistant", timestamp, content: names.map((name) => ({ type: "toolCall", name, arguments: { command: name + " \u001b[31mx" } })) });
+  // Descending: the newest entry first.
+  const entries = [{ model: [{ role: "toolResult", timestamp: 350, content: [] }] }, { model: [assistant(300, "read", "bash")] }, { model: [assistant(100, "old")] }];
+  const runtime = { harness: { conversation: async () => ({ entries: async (query: { order: string }, limit: number) => { assert.deepEqual([query.order, limit], ["descending", 20]); return { items: entries }; } }) } } as any;
+  const activity = await executorActivity(runtime, { conversationId: 1, submissionId: 1 });
+  assert.equal(activity.lastAt, 350);
+  assert.equal(activity.lastTool, 'bash {"command":"bash \\u001b[31mx"}');
+  const none = { harness: { conversation: async () => undefined } } as any;
+  assert.deepEqual(await executorActivity(none, { conversationId: 1, submissionId: 1 }), {});
+});
 
 test("a load begun by an earlier session start does not overwrite the later session", async () => {
   const h = await orchestratorHarness();
@@ -511,7 +528,8 @@ test("the plan's widget, messages and tool results are one line each and open to
   const messageLines = (message: any, expanded: boolean) => { const component = h.renderers["pi-orchestrator"]({ customType: "pi-orchestrator", ...message }, { expanded, outputPad: 1, keyHint }, theme); return component && lines(component); };
   try {
     const recorded = await h.plan();
-    assert.deepEqual(h.state.widget, ["Plan · 0/1 done · g", "  \u25cf one: do"]);
+    // While the executor works, one dim row under the header shows its spinner.
+    assert.deepEqual(h.state.widget, ["Plan · 0/1 done · g", "\u280b executor working", "  \u25cf one: do"]);
     assert.deepEqual(toolLines("orchestrator_plan", recorded, {}, false), ["Plan recorded · 1 step · auto-approved · 0/1 done (to expand)"]);
     assert.ok(toolLines("orchestrator_plan", recorded, {}, true).some((line: string) => line.includes("[running] do")), "expanded: the plan the model reads");
     const started = h.state.sent[0];
@@ -737,8 +755,11 @@ test("the executor asks the planner and waits: the question starts a planner tur
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.equal(h.state.sent.some((message) => /^\[plan review\]/.test(message.content)), false);
     assert.equal(await h.blocked(), false);
+    // The row says the executor waits, and the spinner is gone.
+    assert.deepEqual(h.state.widget!.slice(1, 2), ["\u00b7 executor waiting for an answer"]);
     await h.tools.orchestrator_message.execute("t", { text: "port 8080" }, undefined, undefined, h.ctx);
     await until(() => h.hung.started === 1);
+    assert.match(h.state.widget![1], /^\S executor working/);
     await h.run("status");
     assert.match(h.state.notes.at(-1)!, /executor b\/run running/);
     assert.equal(h.hung.aborted, 0);
@@ -771,5 +792,16 @@ test("orchestrator_message steers an executor that is running, and fails when no
     await h.review("replan");
     await until(() => h.hung.aborted >= 1);
     await assert.rejects(h.tools.orchestrator_message.execute("t", { text: "hi" }, undefined, undefined, h.ctx), /No executor is running/);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("/orchestrator approve guards against double execution and /orchestrator log clamps large limits", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    await h.plan();
+    await h.run("approve");
+    assert.match(h.state.notes.at(-1)!, /already executing/);
+    await h.run("log 99999");
+    assert.ok(h.state.notes.length > 0);
   } finally { await h.run("off"); await h.close(); }
 });

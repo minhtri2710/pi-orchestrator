@@ -8,22 +8,57 @@ import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
  * `codemode.mode: "only"` hides every other tool from the model, which then reaches them through scripts. Read when a
  * worker is created and stored with it, so a later change of the settings leaves running workers as they were.
  */
-export type WorkerCodemode = { enabled: boolean; only: boolean };
+export type WorkerCodemode = { enabled: boolean; only: boolean; inlineBudget?: number };
 
-export function codemodeOf(settings: { defaultTools?: readonly string[]; codemode?: { mode?: string } }): WorkerCodemode {
+export function codemodeOf(settings: { defaultTools?: readonly string[]; codemode?: { mode?: string; inlineBudget?: number } }): WorkerCodemode {
   const entries = settings.defaultTools ?? [];
   let enabled = false;
   for (const entry of entries) { if (entry === "codemode" || entry === "+codemode") enabled = true; else if (entry === "-codemode") enabled = false; }
-  return { enabled, only: enabled && settings.codemode?.mode === "only" };
+  const budget = settings.codemode?.inlineBudget;
+  return {
+    enabled,
+    only: enabled && settings.codemode?.mode === "only",
+    ...(typeof budget === "number" && Number.isFinite(budget) && budget > 0 ? { inlineBudget: Math.floor(budget) } : {}),
+  };
+}
+
+const DEFAULT_HEAP_BYTES = 256 * 1024 * 1024;
+const DEFAULT_MAX_WORKERS = 2;
+const SLOTS_KEY = Symbol.for("pi-worker-codemode.slots");
+
+function maxWorkers() {
+  const raw = Number(process.env.PI_CODEMODE_MAX_WORKERS);
+  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_MAX_WORKERS;
+}
+
+function acquireWorkerSlot() {
+  const global = globalThis as Record<symbol, { active: number } | undefined>;
+  const slots = (global[SLOTS_KEY] ??= { active: 0 });
+  const limit = maxWorkers();
+  if (slots.active >= limit) throw new Error(`Codemode worker limit (${limit}) reached; retry shortly`);
+  slots.active++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    slots.active = Math.max(0, slots.active - 1);
+  };
 }
 
 // On globalThis, not module-local, for the reason given in mcp-tools.ts: a reloaded module must find the sandbox, not make a second.
 const shared: { current?: { sandbox: CodemodeSandbox; extension: Extension<ToolRegistration> }; holders?: Set<string> } = ((globalThis as Record<symbol, any>)[Symbol.for("pi-worker-codemode")] ??= {});
 /** The code mode extension every runtime installs, over one sandbox per process; a worker that is not to have it has it removed. */
-export function workerCodemode() {
+export function workerCodemode(inlineBudget?: number) {
   shared.current ??= (() => {
-    const sandbox = new CodemodeSandbox();
-    return { sandbox, extension: createCodemodeExtension({ sandbox, models: false }) as Extension<ToolRegistration> };
+    const sandbox = new CodemodeSandbox({ memoryLimitBytes: DEFAULT_HEAP_BYTES, acquireWorker: acquireWorkerSlot });
+    return {
+      sandbox,
+      extension: createCodemodeExtension({
+        sandbox,
+        models: false,
+        ...(typeof inlineBudget === "number" && Number.isFinite(inlineBudget) && inlineBudget > 0 ? { inlineBudget: Math.floor(inlineBudget) } : {}),
+      }) as Extension<ToolRegistration>,
+    };
   })();
   return shared.current.extension;
 }
@@ -35,7 +70,7 @@ export function workerCodemode() {
  * direct call, so a role's tool list and the guards' approvals still bound what a script can do.
  */
 export function codemodeAgent(config: WorkerCodemode | undefined) {
-  const extension = workerCodemode(), tool = extension.tools![0];
+  const extension = workerCodemode(config?.inlineBudget), tool = extension.tools![0];
   if (!config?.enabled) return { tools: [] as ToolRegistration[], agent: { extensions: { remove: [extension] } } };
   return { tools: [tool], agent: config.only ? { modelTools: [tool] } : {} };
 }
