@@ -6,7 +6,7 @@ import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
 import { advancePlan, applyRow, approvePlan, brief, hasOpenStep, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, roleFor, rowValue, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
-import { abortExecutor, closeRuntime, executorActivity, executorLog, hasGuards, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
+import { abortExecutor, closeRuntime, executorActivity, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { invalidateWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
@@ -142,9 +142,8 @@ export default function (pi: ExtensionAPI) {
   let activeRuntimeCtx: ExtensionContext | undefined;
   /** The session a /reload last shut down: its runtime is adopted by the instance that follows, never closed by a stale load. */
   let reloadedSession: string | undefined;
-  let warnedNoGuards = false;
-  /** Auto-approval runs a plan unasked only where pi-guards gates the executor; otherwise a person approves it. */
-  const autoRuns = () => config.autoApprove && hasGuards();
+  /** Auto-approval follows the config alone; pi-guards, when installed, still gates the executor's calls. */
+  const autoRuns = () => config.autoApprove;
   let watchCancel = withCancel(BACKGROUND_CONTEXT);
   /** Submissions whose end a watcher in this process is waiting for. */
   const watching = new Set<number>();
@@ -566,7 +565,6 @@ export default function (pi: ExtensionAPI) {
       // A plan recorded over a running one stops its executor.
       endExecutor(ctx);
       plan = value; enabled = true; executionApproved = false; reconcileMode(); await settle(ctx);
-      if (config.autoApprove && !hasGuards() && !warnedNoGuards) { warnedNoGuards = true; ctx.ui.notify("pi-guards is not installed, so nothing gates the executor's commands: plans wait for /orchestrator approve even with auto-approval on.", "warning"); }
       if (!autoRuns()) return { content: [{ type: "text", text: `Plan ${value.id} recorded (${value.steps.length} steps).\n\nAwaiting explicit user approval via /orchestrator approve. Do not start executing.` }], details: structuredClone(value) };
       if (plan !== value || !enabled) throw new Error("The plan was replaced or plan mode ended while it was being recorded; record it again.");
       await startExecution(ctx, value);

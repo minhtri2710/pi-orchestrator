@@ -34,7 +34,7 @@ process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
 initTheme("dark");
 const setConfig = (config: Config = { autoApprove: false }) => writeConfig(join(AGENT_DIR, "pi-orchestrator.json"), config);
 
-// pi-guards is what lets auto-approval start an executor; these tests stand in for it, and one removes it.
+// Stands in for an installed pi-guards, which gates the executor; one test removes it to show auto-approval does not depend on it.
 const GUARDS_KEY = Symbol.for("pi-guards.host");
 const guardsStub = { version: 1, extensions: () => [], opened: () => {}, closed: () => {} };
 (globalThis as Record<symbol, unknown>)[GUARDS_KEY] = guardsStub;
@@ -412,15 +412,14 @@ test("a command waits for the default plan mode to finish opening", async () => 
   } finally { await h.run("off"); await h.close(); }
 });
 
-test("without pi-guards, auto-approval does not start the executor: the plan waits for /orchestrator approve, with one warning", async () => {
+test("without pi-guards, auto-approval still starts the executor, with no warning", async () => {
   const h = await orchestratorHarness({ autoApprove: true });
   delete (globalThis as Record<symbol, unknown>)[GUARDS_KEY];
   try {
     await h.run("on");
     await h.plan();
-    await h.plan();
-    assert.equal(await h.blocked(), true, "not executing");
-    assert.equal(h.state.notes.filter((note) => /pi-guards is not installed/.test(note)).length, 1);
+    assert.equal(await h.blocked(), false, "executing");
+    assert.equal(h.state.notes.filter((note) => /pi-guards/.test(note)).length, 0);
   } finally { (globalThis as Record<symbol, unknown>)[GUARDS_KEY] = guardsStub; await h.run("off"); await h.close(); }
 });
 
