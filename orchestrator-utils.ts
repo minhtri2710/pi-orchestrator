@@ -4,8 +4,10 @@ import { dirname } from "node:path";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 
 export type Step = { id: string; task: string; files?: string[]; verify?: string[]; replanIf?: string[]; status: "pending" | "running" | "done" | "blocked" };
-/** `executor` is where the plan executor conversation lives, so a restart finds it again; `model` is its model as the footer shows it. */
-export type Plan = { id: string; goal: string; steps: Step[]; approved: boolean; phase: "plan" | "execute" | "review" | "complete"; createdAt: string; executor?: { conversationId: number; submissionId: number; model: string; asking?: boolean } };
+/** The executor's tools the planner chose for one plan; omitted, it has every tool it has by default. */
+export type ExecutorSetup = { tools: string[] };
+/** `executor` is where the plan executor conversation lives, so a restart finds it again; `model` is its model as the footer shows it. `setup` is the planner's choice of its tools. */
+export type Plan = { id: string; goal: string; steps: Step[]; approved: boolean; phase: "plan" | "execute" | "review" | "complete"; createdAt: string; setup?: ExecutorSetup; executor?: { conversationId: number; submissionId: number; model: string; asking?: boolean } };
 export function validatePlanSteps(steps: readonly { id: string }[]): void {
   const seen = new Set<string>();
   for (const step of steps) {

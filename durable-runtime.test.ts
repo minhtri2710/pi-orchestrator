@@ -854,3 +854,28 @@ test("/orchestrator approve guards against double execution and /orchestrator lo
     assert.ok(h.state.notes.length > 0);
   } finally { await h.run("off"); await h.close(); }
 });
+
+test("a plan's executor tools reach the executor, and unknown tools record nothing", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, planner: { model: "a/plan" }, executor: { model: "b/run" } });
+  try {
+    await h.run("on");
+    const create = async (executor: object) => {
+      const runtime = await getDurableRuntime(h.ctx, "pi-orchestrator").catch(() => undefined);
+      const agents: any[] = [];
+      if (runtime) { const original = runtime.harness.createConversation.bind(runtime.harness); runtime.harness.createConversation = async (options: any, context: any) => { agents.push(options.agent); return original(options, context); }; }
+      return { agents, run: () => h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }], executor }, undefined, undefined, h.ctx) };
+    };
+    const bad = await create({ tools: ["read", "nope"] });
+    await assert.rejects(bad.run(), /Tools must be selected from/);
+    await h.run("status");
+    assert.match(h.state.notes.at(-1)!, /no plan yet/, "a refused setup recorded nothing");
+    const good = await create({ tools: ["read", "grep"] });
+    await good.run();
+    assert.equal(good.agents.length, 1);
+    assert.deepEqual(good.agents[0].tools.map((tool: any) => tool.name), ["read", "grep", "orchestrator_step"]);
+    await until(() => h.hung.started === 1);
+    const plain = await create({});
+    await plain.run();
+    assert.equal(plain.agents[0].tools, undefined, "without tools the executor keeps today's tools");
+  } finally { await h.run("off"); await h.close(); }
+});

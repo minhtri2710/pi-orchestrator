@@ -11,6 +11,7 @@ import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "@minh
 import { invalidateWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { codemodeOf, configureWorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
+import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 
 const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_message"];
 /** The tools that only make sense inside a plan; /orchestrator off takes them away again. */
@@ -18,6 +19,9 @@ const PLAN_TOOLS = ["orchestrator_review", "orchestrator_message"];
 const PlanSchema = Type.Object({
   goal: Type.String({ minLength: 1, maxLength: 4000 }),
   steps: Type.Array(Type.Object({ id: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 4000 }), files: Type.Optional(Type.Array(Type.String(), { maxItems: 100 })), verify: Type.Optional(Type.Array(Type.String(), { maxItems: 20 })), replanIf: Type.Optional(Type.Array(Type.String(), { maxItems: 20 })) }), { minItems: 1, maxItems: 30 }),
+  executor: Type.Optional(Type.Object({
+    tools: Type.Optional(Type.Array(Type.String({ description: WORKER_TOOLS_DESCRIPTION }), { description: "The tools the executor has, besides orchestrator_step and code mode; omitted: every tool it has by default" })),
+  }, { description: "The executor's tools for this plan" })),
 });
 /** `originalModel` is the session's model and thinking before a role switched them, restored when the mode ends. */
 type Persisted = { enabled: boolean; plan: Plan | null; originalModel?: Role | null } & Record<string, JsonValue>;
@@ -507,6 +511,7 @@ export default function (pi: ExtensionAPI) {
     const gen = generation, host = runtime;
     if (!host) throw new Error("Durable orchestrator state is not initialized");
     const { settings, label } = executorSettings(ctx);
+    if (value.setup?.tools) settings.tools = await selectWorkerTools(value.setup.tools);
     approvePlan(value);
     const next = value.steps.find((step) => step.status === "running");
     executionApproved = true; reconcileMode();
@@ -555,13 +560,17 @@ export default function (pi: ExtensionAPI) {
     return box;
   });
   pi.registerTool({
-    name: "orchestrator_plan", label: "Orchestrator Plan", description: "Record a concrete plan. With auto-approval on (the default), it is approved at once and execution starts on the executor model; with it off, the user must approve it through /orchestrator approve before execution starts.", parameters: PlanSchema, prepareArguments: parseJsonStringArguments(PlanSchema),
+    name: "orchestrator_plan", label: "Orchestrator Plan", description: "Record a concrete plan. With auto-approval on (the default), it is approved at once and execution starts on the executor model; with it off, the user must approve it through /orchestrator approve before execution starts. Choose the executor's tools for this plan with executor.tools, for example read-only tools for a plan that only inspects.", parameters: PlanSchema, prepareArguments: parseJsonStringArguments(PlanSchema),
+    promptGuidelines: ["Choose orchestrator_plan for one multi-step change that needs a plan with verification and is run by a single executor; for independent tasks whose results come back use teamwork_workflow, and for long-lived workers that coordinate on a board use swarm."],
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_plan", (value) => recordedLine(value)),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       validatePlanSteps(params.steps);
       await ensureReady(ctx);
-      const value: Plan = { id: `plan-${Date.now().toString(36)}`, goal: params.goal, steps: params.steps.map((step) => ({ ...step, status: "pending" })), approved: false, phase: "plan", createdAt: new Date().toISOString() };
+      // Checked before anything is recorded, so a bad setup records no plan and stops no executor.
+      const setup = params.executor?.tools ? { tools: [...params.executor.tools] } : undefined;
+      if (setup) await selectWorkerTools(setup.tools);
+      const value: Plan = { id: `plan-${Date.now().toString(36)}`, goal: params.goal, steps: params.steps.map((step) => ({ ...step, status: "pending" })), approved: false, phase: "plan", createdAt: new Date().toISOString(), ...(setup ? { setup } : {}) };
       // A plan recorded over a running one stops its executor.
       endExecutor(ctx);
       plan = value; enabled = true; executionApproved = false; reconcileMode(); await settle(ctx);

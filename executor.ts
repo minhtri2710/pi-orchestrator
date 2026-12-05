@@ -16,7 +16,6 @@ import { closeDurableRuntime, getDurableRuntime, isOpen, workerCodingTools, type
  * The session Pi shows stays on the planner, so no phase changes its model, tools or prompt.
  */
 export const HOST = "orchestrator";
-const MAX_TURNS = 100;
 /** Where a plan keeps its executor, so a restart finds the conversation again. */
 export type ExecutorRef = { conversationId: number; submissionId: number };
 export type StepCall = { action: "complete_step" | "replan" | "ask"; stepId?: string; evidence: string };
@@ -87,12 +86,12 @@ export function executorInstructions(cwd: string) {
   ].join("\n");
 }
 
-export type ExecutorSettings = { model: { provider: string; modelId: string }; thinking: string; compaction?: CompactionSettings; codemode: WorkerCodemode };
+export type ExecutorSettings = { tools?: ToolRegistration[]; model: { provider: string; modelId: string }; thinking: string; compaction?: CompactionSettings; codemode: WorkerCodemode };
 const textOf = (model: readonly { content: unknown }[] | undefined) => model?.flatMap((message) => typeof message.content === "string" ? [message.content] : (message.content as { type: string; text?: string }[]).filter((part) => part.type === "text").map((part) => part.text ?? "")).join("\n") ?? "";
 
 /** Creates the executor's conversation and gives it the plan as its first input. */
 export async function startExecutor(runtime: DurableRuntime, cwd: string, settings: ExecutorSettings, content: string, requestId: string, onStep?: StepHandler): Promise<ExecutorRef> {
-  const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: settings.model, thinkingLevel: settings.thinking as never, cwd, maxTurns: MAX_TURNS, compaction: settings.compaction ?? null, ...codemodeAgent(settings.codemode).agent, instructions: executorInstructions(cwd) } } as never, BACKGROUND_CONTEXT);
+  const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: settings.model, thinkingLevel: settings.thinking as never, cwd, compaction: settings.compaction ?? null, ...(settings.tools ? { tools: [...settings.tools, stepTool, ...codemodeAgent(settings.codemode).tools] } : {}), ...codemodeAgent(settings.codemode).agent, instructions: executorInstructions(cwd) } } as never, BACKGROUND_CONTEXT);
   const conversationId = conversation.id as number;
   if (onStep) setStepHandler(conversationId, onStep);
   try {
