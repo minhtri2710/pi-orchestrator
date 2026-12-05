@@ -27,6 +27,8 @@ The session Pi shows is always the planner: approval never changes its model, to
 
 A replan, `/orchestrator off`, finish or a new plan stops the executor. Without auto-approval a restart revokes approval and stops it; with auto-approval the executor carries on from its saved conversation. The planner model applies while the mode is on and the session's own model and thinking level come back when it ends. A model that is missing or has no credentials leaves the session on its model, with a warning.
 
+The executor is told never to weaken, skip, comment out or delete a test or its assertions to pass a verification, to call `orchestrator_step(replan)` when the same verification command fails twice on one step or an API or assumption the plan relies on turns out different, and to cite files as repo-relative paths with 1-based line numbers and name the commands it ran with their exit status.
+
 ## Two sessions, and what they cost
 
 The planner is the Pi session; the executor is a second conversation in the same durable runtime, with its own model, prompt and context. Nothing about the planner changes when a plan starts, so its cached prompt prefix stays valid. The price: the executor starts from the plan text alone and does not see the planner's conversation (put what it needs in the steps), each side pays for its own context, and the executor's edits reach the planner only through its step evidence and /orchestrator log. The executor keeps running while the user talks to the planner; both work in the same directory, so the planner does not edit files while a plan runs. Executor step calls are routed per executor conversation.

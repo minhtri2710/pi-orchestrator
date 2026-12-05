@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { writeConfig, type Config } from "./orchestrator-utils.ts";
-import { executorActivity, stepHandlers, type StepCall } from "./executor.ts";
+import { executorActivity, executorInstructions, stepHandlers, type StepCall } from "./executor.ts";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 
 // The executor runs on a faux model that hangs until it is aborted, so a test steers the plan through the executor's orchestrator_step handler.
@@ -125,6 +125,13 @@ test("executorActivity picks the newest message time and the newest tool call fr
   assert.equal(activity.lastTool, 'bash {"command":"bash \\u001b[31mx"}');
   const none = { harness: { conversation: async () => undefined } } as any;
   assert.deepEqual(await executorActivity(none, { conversationId: 1, submissionId: 1 }), {});
+});
+
+test("executor instructions forbid weakening tests, ask for a replan after a second failure, and ask for cited lines and commands", () => {
+  const text = executorInstructions(process.cwd());
+  assert.match(text, /Never weaken, skip, comment out or delete a test or its assertions/);
+  assert.match(text, /fails twice on one step[\s\S]*orchestrator_step\(replan\)/);
+  assert.match(text, /1-based line numbers/);
 });
 
 test("a load begun by an earlier session start does not overwrite the later session", async () => {
@@ -878,4 +885,11 @@ test("a plan's executor tools reach the executor, and unknown tools record nothi
     await plain.run();
     assert.equal(plain.agents[0].tools, undefined, "without tools the executor keeps today's tools");
   } finally { await h.run("off"); await h.close(); }
+});
+
+test("the executor codemode section renders its hint only when the request offers codemode", async () => {
+  const { codemodeSection: section } = await import("./executor.ts");
+  const input = (...names: string[]) => ({ agent: { tools: names.map((n) => ({ name: n })) } }) as never;
+  assert.match(String(section.render(input("read", "codemode"))), /Promise\.allSettled/);
+  assert.equal(section.render(input("read")), undefined);
 });
