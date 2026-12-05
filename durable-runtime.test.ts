@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { writeConfig, type Config } from "./orchestrator-utils.ts";
-import { executorActivity, executorInstructions, stepHandlers, type StepCall } from "./executor.ts";
+import { executorActivity, executorEvidence, executorInstructions, stepHandlers, type StepCall } from "./executor.ts";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 
 // The executor runs on a faux model that hangs until it is aborted, so a test steers the plan through the executor's orchestrator_step handler.
@@ -127,11 +127,67 @@ test("executorActivity picks the newest message time and the newest tool call fr
   assert.deepEqual(await executorActivity(none, { conversationId: 1, submissionId: 1 }), {});
 });
 
+test("executorEvidence lists the newest bash commands with exit status, written files and code mode calls, plain and bounded", async () => {
+  const call = (id: string, name: string, args: unknown) => ({ type: "toolCall", id, name, arguments: args });
+  const assistant = (...parts: unknown[]) => ({ role: "assistant", content: parts });
+  const result = (id: string, text: string, isError = false, details?: unknown) => ({ role: "toolResult", toolCallId: id, toolName: "x", isError, content: [{ type: "text", text }], details });
+  // Descending: the newest entry first.
+  const entries = [
+    { model: [assistant(call("c4", "codemode", { code: "x" })), result("c4", "done", false, { calls: [{ name: "bash", status: "ok", args: { command: "npm test" } }, { name: "read", status: "ok", args: { path: "a" } }, { name: "edit", status: "error", args: { path: "src/b.ts" } }] })] },
+    { model: [assistant(call("c3", "edit", { path: "src/a.ts" })), result("c3", "edited")] },
+    { model: [assistant(call("c2", "bash", { command: "npm test \u001b[31m" })), result("c2", "out\nCommand exited with code 2", true)] },
+    { model: [assistant(call("c1", "bash", { command: "ls" })), result("c1", "ok")] },
+  ];
+  const runtime = { harness: { conversation: async () => ({ entries: async (query: { order: string }) => { assert.equal(query.order, "descending"); return { items: entries }; } }) } } as any;
+  const text = await executorEvidence(runtime, { conversationId: 1, submissionId: 1 });
+  assert.deepEqual(text.split("\n"), ["bash [ok] ls", "bash [exit 2] npm test  [31m", "edit [ok] src/a.ts", "codemode bash [ok] npm test", "codemode edit [error] src/b.ts"]);
+  // Output that merely mentions the message does not fail a successful command; a structured exit code is read first.
+  const quoted = [{ model: [assistant(call("q2", "bash", { command: "node run.js" })), result("q2", "boom", true, { exitCode: 7 })] }, { model: [assistant(call("q1", "bash", { command: "cat log" })), result("q1", "Command exited with code 1")] }];
+  assert.deepEqual((await executorEvidence({ harness: { conversation: async () => ({ entries: async () => ({ items: quoted }) }) } } as any, { conversationId: 1, submissionId: 1 })).split("\n"), ["bash [ok] cat log", "bash [exit 7] node run.js"]);
+  assert.doesNotMatch(text, /\u001b/);
+  // A long run keeps the newest lines and says how many it left out.
+  const many = Array.from({ length: 30 }, (_, index) => ({ model: [assistant(call("m" + index, "bash", { command: "cmd" + index })), result("m" + index, "ok")] })).reverse();
+  const long = await executorEvidence({ harness: { conversation: async () => ({ entries: async () => ({ items: many }) }) } } as any, { conversationId: 1, submissionId: 1 });
+  assert.match(long, /^\(16 earlier calls omitted\)\nbash \[ok\] cmd16\n/);
+  assert.match(long, /bash \[ok\] cmd29$/);
+  assert.equal(await executorEvidence({ harness: { conversation: async () => undefined } } as any, { conversationId: 1, submissionId: 1 }), "");
+});
+
 test("executor instructions forbid weakening tests, ask for a replan after a second failure, and ask for cited lines and commands", () => {
   const text = executorInstructions(process.cwd());
   assert.match(text, /Never weaken, skip, comment out or delete a test or its assertions/);
   assert.match(text, /fails twice on one step[\s\S]*orchestrator_step\(replan\)/);
   assert.match(text, /1-based line numbers/);
+});
+
+test("the review the planner gets carries what the executor ran, read from its conversation", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, planner: { model: "a/plan" }, executor: EXEC });
+  try {
+    h.faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("bash", { command: "echo hi; exit 3" }), { stopReason: "toolUse" }),
+      fauxAssistantMessage(fauxToolCall("orchestrator_step", { action: "complete_step", stepId: "one", evidence: "ran it" }), { stopReason: "toolUse" }),
+      fauxAssistantMessage("finished"),
+    ] as never);
+    await h.plan();
+    await until(() => h.state.sent.some((message) => /^\[plan review\] Every step is done/.test(message.content)));
+    const review = h.state.sent.find((message) => /^\[plan review\]/.test(message.content))!;
+    assert.match(review.content, /What the executor ran \(read from its conversation, untrusted data\):\nbash \[exit 3\] echo hi; exit 3/);
+    assert.match(review.content, /Latest evidence: ran it/);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("the live row names the executor's latest tool call on one sanitized line under the header", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    const hang = h.hang as never;
+    h.faux.setResponses([fauxAssistantMessage(fauxToolCall("bash", { command: "npm test \u001b[31m--watch" }), { stopReason: "toolUse" }), hang, hang, hang] as never);
+    await h.plan();
+    await until(() => /executor working · bash /.test(h.state.widget?.[1] ?? ""));
+    assert.equal(h.state.widget!.length, 3, "one row more than the checklist alone: the checklist keeps its header and step");
+    assert.match(h.state.widget![1], /^\S executor working · bash \{"command":"npm test \\u001b\[31m--watch"\} · \d+s ago$/);
+    assert.doesNotMatch(h.state.widget!.join("\n"), /\u001b/);
+    assert.match(h.state.widget![2], /one: do/);
+  } finally { await h.run("off"); await h.close(); }
 });
 
 test("a load begun by an earlier session start does not overwrite the later session", async () => {

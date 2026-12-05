@@ -27,6 +27,8 @@ The session Pi shows is always the planner: approval never changes its model, to
 
 A replan, `/orchestrator off`, finish or a new plan stops the executor. Without auto-approval a restart revokes approval and stops it; with auto-approval the executor carries on from its saved conversation. The planner model applies while the mode is on and the session's own model and thinking level come back when it ends. A model that is missing or has no credentials leaves the session on its model, with a warning.
 
+The review the planner receives, after the last step or when the executor stops early, ends with **What the executor ran**: the newest fourteen `bash` commands with their exit status, the files it edited or wrote, and the same calls inside code mode scripts, read from the executor's conversation rather than from what it reported, one sanitized line each and at most 3000 characters. The planner checks the executor's evidence against it. While the executor works, the row under the checklist header shows its newest tool call and how long ago its last entry landed, on one line cut to the screen's width.
+
 The executor is told never to weaken, skip, comment out or delete a test or its assertions to pass a verification, to call `orchestrator_step(replan)` when the same verification command fails twice on one step or an API or assumption the plan relies on turns out different, and to cite files as repo-relative paths with 1-based line numbers and name the commands it ran with their exit status.
 
 ## Two sessions, and what they cost

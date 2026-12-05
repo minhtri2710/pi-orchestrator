@@ -164,6 +164,58 @@ export async function executorActivity(runtime: DurableRuntime, ref: ExecutorRef
   return { ...(stamped ? { lastAt: stamped.timestamp } : {}), ...(call ? { lastTool: call.name + " " + preview(JSON.stringify(call.arguments) ?? "") } : {}) };
 }
 
+const EVIDENCE_ENTRIES = 200, EVIDENCE_LINES = 14, EVIDENCE_CHARS = 3000;
+type Part = { type: string; id?: string; name?: string; arguments?: unknown; text?: string };
+type Msg = { role: string; content: unknown; toolCallId?: string; toolName?: string; isError?: boolean; details?: unknown };
+const textParts = (content: unknown) => typeof content === "string" ? content : Array.isArray(content) ? (content as Part[]).filter((part) => part.type === "text").map((part) => part.text ?? "").join("\n") : "";
+const argOf = (args: unknown, key: string) => { const value = args && typeof args === "object" ? (args as Record<string, unknown>)[key] : undefined; return typeof value === "string" ? value : undefined; };
+/** How a bash or tool result ended: its exit code when it names one, else ok or error. */
+function outcomeOf(result: Msg | undefined): string {
+  if (!result) return "no result";
+  // The structured code wins; the text is read only from a failed result, since a successful command's output may say anything.
+  const code = (result.details as { exitCode?: unknown } | undefined)?.exitCode ?? (result.isError ? /Command exited with code (-?\d+)/.exec(textParts(result.content))?.[1] : undefined);
+  if (code !== undefined && String(code) !== "0") return "exit " + String(code);
+  return result.isError ? "error" : "ok";
+}
+/**
+ * What the executor ran, as a planner can check its claims against: the newest bash commands with their exit status, the
+ * files it edited or wrote, and each code mode script's nested calls, oldest first, at most 14 lines and 3000 characters.
+ * Read from the conversation, not from what the executor said; every line is one line of plain text, cut by `preview`.
+ */
+export async function executorEvidence(runtime: DurableRuntime, ref: ExecutorRef): Promise<string> {
+  const conversation = await runtime.harness.conversation(ref.conversationId as ConversationId, BACKGROUND_CONTEXT);
+  if (!conversation) return "";
+  const messages: Msg[] = [];
+  // Newest entries first, bounded; each entry's messages are oldest first and turned back to the order they ran in below.
+  const page = await conversation.entries({ order: "descending" }, EVIDENCE_ENTRIES, undefined, BACKGROUND_CONTEXT);
+  for (const entry of [...page.items].reverse()) messages.push(...(entry.model ?? []) as unknown as Msg[]);
+  const results = new Map<string, Msg>();
+  for (const message of messages) if (message.role === "toolResult" && typeof message.toolCallId === "string") results.set(message.toolCallId, message);
+  const lines: string[] = [];
+  for (const message of messages) {
+    if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+    for (const part of message.content as Part[]) {
+      if (part.type !== "toolCall" || !part.name) continue;
+      const result = part.id ? results.get(part.id) : undefined;
+      if (part.name === "bash") lines.push("bash [" + outcomeOf(result) + "] " + preview(argOf(part.arguments, "command") ?? "", 140));
+      else if (part.name === "edit" || part.name === "write") lines.push(part.name + " [" + outcomeOf(result) + "] " + preview(argOf(part.arguments, "path") ?? "", 140));
+      else if (part.name === "codemode") {
+        const rows = (result?.details as { calls?: { name?: unknown; status?: unknown; args?: unknown }[] } | undefined)?.calls ?? [];
+        for (const row of rows) {
+          const name = String(row.name ?? "tool");
+          if (name !== "bash" && name !== "edit" && name !== "write") continue;
+          const arg = row.args && typeof row.args === "object" ? (argOf(row.args, "command") ?? argOf(row.args, "path")) : typeof row.args === "string" ? row.args : undefined;
+          lines.push("codemode " + name + " [" + String(row.status ?? "done") + "] " + preview(arg ?? "", 140));
+        }
+      }
+    }
+  }
+  const shown = lines.slice(-EVIDENCE_LINES);
+  let text = (lines.length > shown.length ? "(" + (lines.length - shown.length) + " earlier calls omitted)\n" : "") + shown.join("\n");
+  if (text.length > EVIDENCE_CHARS) text = "..." + text.slice(-EVIDENCE_CHARS);
+  return text;
+}
+
 /** The newest entries of the executor's conversation, oldest first; "before" reads the page before an entry. */
 export async function executorLog(runtime: DurableRuntime, ref: ExecutorRef, limit = 40, before?: number) {
   const conversation = await runtime.harness.conversation(ref.conversationId as ConversationId, BACKGROUND_CONTEXT);
