@@ -3,7 +3,7 @@ import test from "node:test";
 import { lstatSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { advancePlan, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, resumePlan, roleFor, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
+import { advancePlan, blockedTool, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, resumePlan, roleFor, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
 
 function fixture(): import("./orchestrator-utils.ts").Plan {
   return { id: "p1", goal: "change", approved: true, phase: "execute" as const, createdAt: "now", steps: [
@@ -174,4 +174,10 @@ test("writeConfig resolves symlinks instead of replacing the symlink with a regu
   writeConfig(link, { autoApprove: false, enabled: true });
   assert.equal(lstatSync(link).isSymbolicLink(), true);
   assert.deepEqual(readConfig(target), { autoApprove: false, enabled: true });
+});
+
+test("blockedTool blocks edit and write for the planner in execute and review only", () => {
+  for (const kind of ["execute", "review"] as const) for (const name of ["edit", "write"]) assert.match(blockedTool(kind, name)!, /orchestrator_message/);
+  for (const name of ["edit", "write"]) assert.equal(blockedTool("plan", name), undefined);
+  for (const kind of ["plan", "execute", "review"] as const) for (const name of ["read", "bash"]) assert.equal(blockedTool(kind, name), undefined);
 });

@@ -59,7 +59,13 @@ export function phaseOf(value: Plan | undefined, executionApproved: boolean): Ph
   return value?.approved && value.phase === "review" ? "review" : "plan";
 }
 /** The mode's system prompt section. It is the same in every phase, so a phase change does not move the cached prefix; the phase arrives as a message (phaseNote). */
-export const MODE_GUIDANCE = ["Orchestrator mode runs a plan in phases: PLAN, EXECUTE and REVIEW.", "- A message that starts with [orchestrator phase] names the current phase and what it asks of you; follow the latest one.", "- Every tool stays available in every phase, so nothing stops a call: keep to what the phase allows."].join("\n");
+export const MODE_GUIDANCE = ["Orchestrator mode runs a plan in phases: PLAN, EXECUTE and REVIEW.", "- A message that starts with [orchestrator phase] names the current phase and what it asks of you; follow the latest one.", "- Every tool stays available in every phase, but edit and write are blocked in EXECUTE and REVIEW; bash is not blocked, so keep to what the phase allows."].join("\n");
+/** Why a tool call is refused in a phase, or undefined when it may run. The tool list never changes (cached prompt prefix), so the refusal happens at call time.
+ * shortcut: bash writes are not blocked (no shell parser here; pi-guards owns bashWritesFiles); upgrade if planners are seen writing through bash. */
+export function blockedTool(kind: PhaseKind, toolName: string): string | undefined {
+  if ((kind === "execute" || kind === "review") && (toolName === "edit" || toolName === "write")) return `${toolName} is blocked for the planner in the ${kind.toUpperCase()} phase: the executor changes files. Pass the change to the executor with orchestrator_message, or record steps with orchestrator_plan.`;
+  return undefined;
+}
 /** The message that tells the model its phase. */
 export function phaseNote(kind: PhaseKind): string {
   const head = "[orchestrator phase] ";

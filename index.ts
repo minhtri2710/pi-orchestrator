@@ -5,7 +5,7 @@ import { Box, Container, fuzzyFilter, getKeybindings, Input, Markdown, replaceCo
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
-import { advancePlan, applyRow, approvePlan, brief, hasOpenStep, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, phaseNote, phaseOf, readConfig, resumePlan, roleFor, rowValue, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
+import { advancePlan, applyRow, approvePlan, brief, hasOpenStep, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, roleFor, rowValue, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
 import { abortExecutor, closeRuntime, executorActivity, executorLog, hasGuards, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { invalidateWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
@@ -530,6 +530,12 @@ export default function (pi: ExtensionAPI) {
     if (kind === announced) return;
     announced = kind;
     return { message: { customType: "pi-orchestrator", content: phaseNote(kind), display: false } };
+  });
+  // Blocks edit/write for the planner while the executor works or the plan is in review. Pi fires tool_call for codemode nested calls too; the executor runs in its own durable runtime and never passes here. The tool list is not touched (cached prefix).
+  pi.on("tool_call", (event) => {
+    if (!enabled) return;
+    const reason = blockedTool(phaseOf(plan, executionApproved), event.toolName);
+    return reason ? { block: true, reason } : undefined;
   });
   // A compaction may summarize the message that told the phase away, so the next turn tells it again.
   pi.on("session_compact", () => { announced = undefined; });
