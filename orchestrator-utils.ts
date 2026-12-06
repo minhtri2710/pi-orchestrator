@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { MODEL_THINKING_LEVELS, type ModelThinkingLevel } from "@earendil-works/pi-ai/providers/model-schema";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
+import { readJsonObject, writeJsonAtomic } from "@minhtri2710/pi-durable-shared/config-file";
+import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 
 export type Step = { id: string; task: string; files?: string[]; verify?: string[]; replanIf?: string[]; status: "pending" | "running" | "done" | "blocked" };
 /** The executor's tools the planner chose for one plan; omitted, it has every tool it has by default. */
@@ -63,7 +63,7 @@ export function phaseOf(value: Plan | undefined, executionApproved: boolean): Ph
 /** The mode's system prompt section. It is the same in every phase, so a phase change does not move the cached prefix; the phase arrives as a message (phaseNote). */
 export const MODE_GUIDANCE = ["Orchestrator mode runs a plan in phases: PLAN, EXECUTE and REVIEW.", "- A message that starts with [orchestrator phase] names the current phase and what it asks of you; follow the latest one.", "- Every tool stays available in every phase, but edit and write are blocked in EXECUTE and REVIEW; bash is not blocked, so keep to what the phase allows."].join("\n");
 /** Why a tool call is refused in a phase, or undefined when it may run. The tool list never changes (cached prompt prefix), so the refusal happens at call time.
- * shortcut: bash writes are not blocked (no shell parser here; pi-guards owns bashWritesFiles); upgrade if planners are seen writing through bash. */
+ * shortcut: bash writes are not blocked (no shell parser here); upgrade if planners are seen writing through bash. */
 export function blockedTool(kind: PhaseKind, toolName: string): string | undefined {
   if ((kind === "execute" || kind === "review") && (toolName === "edit" || toolName === "write")) return `${toolName} is blocked for the planner in the ${kind.toUpperCase()} phase: the executor changes files. Pass the change to the executor with orchestrator_message, or record steps with orchestrator_plan.`;
   return undefined;
@@ -125,15 +125,18 @@ export function reviewLine(action: string | undefined, value: Plan): string {
   return planLine(value);
 }
 
-export type Role = { model: string; thinking?: string };
+export type Role = { model: string; thinking?: ModelThinkingLevel };
 export type Roles = { planner?: Role; executor?: Role };
-const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const LEVELS: readonly string[] = MODEL_THINKING_LEVELS;
+const isLevel = (value: string): value is ModelThinkingLevel => LEVELS.includes(value);
+/** A role's model: provider/id with no whitespace. */
+const isModel = (spec: string) => !/\s/.test(spec) && parseModel(spec) !== undefined;
 /** `provider/id [thinking]` for a role, `off` to clear it; anything else throws with the usage. */
 export function parseRole(args: string): Role | null {
   const [model, thinking, ...rest] = args.trim().split(/\s+/).filter(Boolean);
   if (model === "off" && thinking === undefined) return null;
-  if (!model || !/^[^/\s]+\/\S+$/.test(model) || rest.length || (thinking !== undefined && !LEVELS.includes(thinking))) throw new Error(`Use provider/id [${LEVELS.join("|")}], or off`);
-  return thinking ? { model, thinking } : { model };
+  if (!model || !isModel(model) || rest.length || (thinking !== undefined && !isLevel(thinking))) throw new Error(`Use provider/id [${LEVELS.join("|")}], or off`);
+  return thinking ? { model, thinking: thinking as ModelThinkingLevel } : { model };
 }
 export const CONFIG_FILE = "pi-orchestrator.json";
 /** `autoApprove` starts execution as soon as a plan is recorded; `enabled` turns the mode on in a session with no saved state; the roles pick each phase's model. */
@@ -141,39 +144,21 @@ export type Config = Roles & { autoApprove: boolean; enabled?: boolean };
 function roleOf(value: unknown, field: string, file: string): Role | undefined {
   if (value === undefined) return undefined;
   const raw = value as { model?: unknown; thinking?: unknown } | null;
-  if (!raw || typeof raw !== "object" || Array.isArray(raw) || typeof raw.model !== "string" || !/^[^/\s]+\/\S+$/.test(raw.model) || (raw.thinking !== undefined && (typeof raw.thinking !== "string" || !LEVELS.includes(raw.thinking)))) throw new Error(`${field} in ${file} must be { "model": "provider/id", "thinking"?: ${LEVELS.join("|")} }`);
-  return raw.thinking === undefined ? { model: raw.model } : { model: raw.model, thinking: raw.thinking as string };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || typeof raw.model !== "string" || !isModel(raw.model) || (raw.thinking !== undefined && (typeof raw.thinking !== "string" || !isLevel(raw.thinking)))) throw new Error(`${field} in ${file} must be { "model": "provider/id", "thinking"?: ${LEVELS.join("|")} }`);
+  return raw.thinking === undefined ? { model: raw.model } : { model: raw.model, thinking: raw.thinking as ModelThinkingLevel };
 }
 
 /** `<agent dir>/pi-orchestrator.json`; a missing file auto-approves with no roles. */
 export function readConfig(file: string): Config {
-  let text: string;
-  try { text = readFileSync(file, "utf8"); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { autoApprove: true };
-    throw error;
-  }
-  const parsed: unknown = JSON.parse(text);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file} must be a JSON object`);
+  const parsed = readJsonObject(file);
+  if (!parsed) return { autoApprove: true };
   const raw = parsed as { autoApprove?: unknown; enabled?: unknown; planner?: unknown; executor?: unknown };
   for (const field of ["autoApprove", "enabled"] as const) if (raw[field] !== undefined && typeof raw[field] !== "boolean") throw new Error(`${field} in ${file} must be true or false`);
   const planner = roleOf(raw.planner, "planner", file), executor = roleOf(raw.executor, "executor", file);
   return { autoApprove: raw.autoApprove as boolean | undefined ?? true, ...(raw.enabled !== undefined ? { enabled: raw.enabled as boolean } : {}), ...(planner ? { planner } : {}), ...(executor ? { executor } : {}) };
 }
 
-/** Written beside the file and renamed over it, so a crash or a second Pi never leaves half a file. Resolves symlinks first so symlinked configs update their target. */
-export function writeConfig(file: string, config: Config) {
-  let target = file;
-  try { target = realpathSync(file); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  mkdirSync(dirname(target), { recursive: true });
-  const temporary = `${target}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, { flag: "wx", mode: 0o600 });
-    renameSync(temporary, target);
-  } catch (error) {
-    rmSync(temporary, { force: true });
-    throw error;
-  }
-}
+export const writeConfig = (file: string, config: Config) => writeJsonAtomic(file, config);
 
 /** /orchestrator models rows: each role's model and thinking level, auto-approval, and whether new sessions start on. */
 export const MODEL_ROWS = ["planner", "planner.thinking", "executor", "executor.thinking", "auto", "default"] as const;

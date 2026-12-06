@@ -11,6 +11,7 @@ import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "@minh
 import { invalidateWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { codemodeOf, configureWorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
+import { parseModel, resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 
 const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_message"];
@@ -194,12 +195,11 @@ export default function (pi: ExtensionAPI) {
     const target = role ?? originalModel ?? undefined;
     if (!target) return;
     if (target.model !== current) {
-      const slash = target.model.indexOf("/");
-      const model = ctx.modelRegistry.find(target.model.slice(0, slash), target.model.slice(slash + 1));
+      const spec = parseModel(target.model), model = spec && ctx.modelRegistry.find(spec.provider, spec.modelId);
       if (!model || !(await pi.setModel(model))) { ctx.ui.notify(`Orchestrator: ${target.model} is not available; staying on ${current ?? "the current model"}.`, "warning"); return; }
     }
     const thinking = target.thinking ?? (role ? originalModel?.thinking : undefined);
-    if (thinking) pi.setThinkingLevel(thinking as Parameters<ExtensionAPI["setThinkingLevel"]>[0]);
+    if (thinking) pi.setThinkingLevel(thinking);
     // Kept only once a role has switched the session, so a model the user picks after a failed switch is theirs.
     if (role && !originalModel) originalModel = own;
     // Forgotten only once restored, so a failed restore is retried by the next switch.
@@ -305,8 +305,8 @@ export default function (pi: ExtensionAPI) {
           const execSpec = plan?.executor?.model;
           if (execSpec) {
             shown = execSpec;
-            const slash = execSpec.indexOf("/");
-            if (slash > 0) targetModel = ctx.modelRegistry.find(execSpec.slice(0, slash), execSpec.slice(slash + 1)) ?? model;
+            const spec = parseModel(execSpec);
+            if (spec) targetModel = ctx.modelRegistry.find(spec.provider, spec.modelId) ?? model;
           }
         } else if (reviewing) phase = "reviewing";
         const key = `${phase} · ${shown}`;
@@ -393,10 +393,9 @@ export default function (pi: ExtensionAPI) {
   function executorSettings(ctx: ExtensionContext): { settings: ExecutorSettings; label: string } {
     const role = config.executor, own = originalModel ?? (ctx.model ? { model: `${ctx.model.provider}/${ctx.model.id}`, thinking: pi.getThinkingLevel() } : undefined);
     const spec = role?.model ?? own?.model ?? "";
-    const slash = spec.indexOf("/"), model = slash > 0 ? ctx.modelRegistry.find(spec.slice(0, slash), spec.slice(slash + 1)) : undefined;
-    if (!model || !ctx.modelRegistry.hasConfiguredAuth(model)) throw new Error(`Executor model is unknown or has no credentials: ${spec || "none"}`);
+    const model = resolveModel(ctx.modelRegistry, spec);
     const session = pi.getSettings();
-    return { label: spec, settings: { model: { provider: model.provider, modelId: model.id }, thinking: role?.thinking ?? own?.thinking ?? pi.getThinkingLevel(), compaction: session.compaction as CompactionSettings | undefined, codemode: codemodeOf(session as never) } };
+    return { label: spec, settings: { model, thinking: role?.thinking ?? own?.thinking ?? pi.getThinkingLevel(), compaction: session.compaction as CompactionSettings | undefined, codemode: codemodeOf(session as never) } };
   }
 
   /** What the executor's orchestrator_step tool does in this session: a step done moves the plan on, the last one or a replan hands it to the planner. */
