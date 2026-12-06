@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { defineDoc } from "@earendil-works/pi-durable";
-import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { closeDurableRuntime, getDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stripVTControlCharacters } from "node:util";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { writeConfig, type Config } from "./orchestrator-utils.ts";
 import { executorActivity, executorEvidence, executorInstructions, stepHandlers, type StepCall } from "./executor.ts";
@@ -39,7 +36,6 @@ const GUARDS_KEY = Symbol.for("pi-guards.host");
 const guardsStub = { version: 1, extensions: () => [], opened: () => {}, closed: () => {} };
 (globalThis as Record<symbol, unknown>)[GUARDS_KEY] = guardsStub;
 
-const TestState = defineDoc<{ value: number }>({ kind: "orchestrator.runtime-test", version: 1, scope: "session", initial: () => ({ value: 0 }), checkpointWhen: () => false });
 
 function context(sessionId: string) {
   return {
@@ -130,10 +126,10 @@ test("executorActivity picks the newest message time and the newest tool call fr
 test("executorEvidence lists the newest bash commands with exit status, written files and code mode calls, plain and bounded", async () => {
   const call = (id: string, name: string, args: unknown) => ({ type: "toolCall", id, name, arguments: args });
   const assistant = (...parts: unknown[]) => ({ role: "assistant", content: parts });
-  const result = (id: string, text: string, isError = false, details?: unknown) => ({ role: "toolResult", toolCallId: id, toolName: "x", isError, content: [{ type: "text", text }], details });
+  const result = (id: string, text: string, isError = false, details?: unknown, toolName = "x") => ({ role: "toolResult", toolCallId: id, toolName, isError, content: [{ type: "text", text }], details });
   // Descending: the newest entry first.
   const entries = [
-    { model: [assistant(call("c4", "codemode", { code: "x" })), result("c4", "done", false, { calls: [{ name: "bash", status: "ok", args: { command: "npm test" } }, { name: "read", status: "ok", args: { path: "a" } }, { name: "edit", status: "error", args: { path: "src/b.ts" } }] })] },
+    { model: [assistant(call("c4", "codemode", { code: "x" })), result("c4", "done", false, { calls: [{ name: "bash", status: "ok", args: { command: "npm test" } }, { name: "read", status: "ok", args: { path: "a" } }, { name: "edit", status: "error", args: { path: "src/b.ts" } }] }, "codemode")] },
     { model: [assistant(call("c3", "edit", { path: "src/a.ts" })), result("c3", "edited")] },
     { model: [assistant(call("c2", "bash", { command: "npm test \u001b[31m" })), result("c2", "out\nCommand exited with code 2", true)] },
     { model: [assistant(call("c1", "bash", { command: "ls" })), result("c1", "ok")] },
