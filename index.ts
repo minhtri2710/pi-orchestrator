@@ -643,6 +643,11 @@ export default function (pi: ExtensionAPI) {
   });
   pi.registerCommand("orchestrator", {
     description: "Plan, approve, execute, review, or disable orchestrator mode",
+    getArgumentCompletions: (prefix) => {
+      const values = ["on", "off", "status", "approve", "log", "models", "planner", "executor", "auto on", "auto off", "default on", "default off"];
+      const hits = values.filter((value) => value.startsWith(prefix));
+      return hits.length ? [...hits, ...values.filter((value) => !value.startsWith(prefix))].map((value) => ({ value, label: value })) : null;
+    },
     handler: async (args, ctx) => {
       await ensureReady(ctx);
       const action = args.trim() || "status";
