@@ -5,6 +5,7 @@ import { Box, Container, fuzzyFilter, getKeybindings, Input, Markdown, replaceCo
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
+import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import { advancePlan, applyRow, approvePlan, brief, hasOpenStep, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, rowValue, runsDirect, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
 import { abortExecutor, closeRuntime, executorActivity, executorEvidence, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
@@ -503,7 +504,7 @@ export default function (pi: ExtensionAPI) {
   async function startExecution(ctx: ExtensionContext, value: Plan, trigger = false) {
     const gen = generation, host = runtime;
     if (!host) throw new Error("Durable orchestrator state is not initialized");
-    if (value.phase === "plan") value.direct = runsDirect(config.executor, { model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, thinking: pi.getThinkingLevel() });
+    if (value.phase === "plan") value.direct = runsDirect(config.executor, { model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, thinking: pi.getThinkingLevel() }, (level) => ctx.model ? clampThinkingLevel(ctx.model, level) : level);
     if (value.direct) {
       approvePlan(value);
       executionApproved = true; reconcileMode(); await settle(ctx);
@@ -687,7 +688,7 @@ export default function (pi: ExtensionAPI) {
           ctx.ui.notify("Every step is done; the planner finishes the plan with orchestrator_review(finish), or replans.", "warning"); return;
         }
         const shown = plan, text = planText(shown);
-        const where = shown.phase === "plan" ? runsDirect(config.executor, { model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, thinking: pi.getThinkingLevel() }) : shown.direct;
+        const where = shown.phase === "plan" ? runsDirect(config.executor, { model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, thinking: pi.getThinkingLevel() }, (level) => ctx.model ? clampThinkingLevel(ctx.model, level) : level) : shown.direct;
         if (!ctx.hasUI || !(await ctx.ui.confirm("Approve orchestrator plan?", plain(`${text}\n\nApproval starts execution ${where ? "directly in this session" : "on the executor model"}. Review each command before running it.`)))) { ctx.ui.notify("Plan not approved.", "info"); return; }
         // Approves only the plan the user read: one replaced or changed meanwhile needs its own review.
         if (plan !== shown || !enabled || executionApproved || planText(shown) !== text) { ctx.ui.notify("The plan changed while awaiting approval; review it and approve again.", "warning"); return; }

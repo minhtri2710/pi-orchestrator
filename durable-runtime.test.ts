@@ -65,7 +65,7 @@ async function orchestratorHarness(config?: Config) {
   const faux = fauxProvider({ provider: "b", models: [{ id: "run" }] });
   const hung = { started: 0, aborted: 0 }, hang = hangFor(hung);
   faux.setResponses(Array.from({ length: 8 }, () => hang) as never);
-  const models: Record<string, any> = { "s/own": { provider: "s", id: "own" }, "b/run": faux.getModel() };
+  const models: Record<string, any> = { "s/own": { provider: "s", id: "own", reasoning: true }, "b/run": faux.getModel() };
   const renderers: Record<string, Function> = {};
   const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; triggerTurn?: boolean; display?: boolean; details?: any }[], widget: undefined as string[] | undefined, thinking: "medium", confirm: async () => true };
   let active = ["read", "bash", "edit", "ffgrep", "docs_lookup"];

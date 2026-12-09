@@ -3,6 +3,7 @@ import test from "node:test";
 import { lstatSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai/providers/model-schema";
 import { advancePlan, blockedTool, phaseOf, runsDirect, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, resumePlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
 
 function fixture(): import("./orchestrator-utils.ts").Plan {
@@ -181,13 +182,16 @@ test("blockedTool keeps PLAN read-only, blocks the planner while an executor run
 });
 
 test("a plan runs directly when there is no executor role or it is the session's own model and thinking level", () => {
-  const session = { model: "a/own", thinking: "high" };
-  assert.equal(runsDirect(undefined, session), true);
-  assert.equal(runsDirect({ model: "a/own" }, session), true, "a role without a thinking level takes the session's");
-  assert.equal(runsDirect({ model: "a/own", thinking: "high" }, session), true);
-  assert.equal(runsDirect({ model: "a/own", thinking: "low" }, session), false);
-  assert.equal(runsDirect({ model: "b/run", thinking: "high" }, session), false);
-  assert.equal(runsDirect({ model: "a/own" }, { thinking: "high" }), false, "a session without a model hands off");
+  const session = { model: "a/own", thinking: "high" } as const, same = (level: ModelThinkingLevel) => level;
+  assert.equal(runsDirect(undefined, session, same), true);
+  assert.equal(runsDirect({ model: "a/own" }, session, same), true, "a role without a thinking level takes the session's");
+  assert.equal(runsDirect({ model: "a/own", thinking: "high" }, session, same), true);
+  assert.equal(runsDirect({ model: "a/own", thinking: "low" }, session, same), false);
+  assert.equal(runsDirect({ model: "b/run", thinking: "high" }, session, same), false);
+  assert.equal(runsDirect({ model: "a/own" }, { thinking: "high" }, same), false, "a session without a model hands off");
+  const offToLow = (level: ModelThinkingLevel) => level === "off" ? "low" : level;
+  assert.equal(runsDirect({ model: "a/own", thinking: "off" }, { model: "a/own", thinking: "low" }, offToLow), true, "a level the model cannot use compares as the level it runs at");
+  assert.equal(runsDirect({ model: "b/run", thinking: "off" }, { model: "a/own", thinking: "low" }, offToLow), false, "a clamp does not make another model direct");
   const plan = { ...fixture(), direct: true };
   assert.deepEqual([phaseOf(plan, true), phaseOf({ ...plan, direct: false }, true), phaseOf(plan, false)], ["direct", "execute", "plan"]);
 });

@@ -60,9 +60,9 @@ export function phaseOf(value: Plan | undefined, executionApproved: boolean): Ph
   if (executionApproved) return value?.direct ? "direct" : "execute";
   return value?.approved && value.phase === "review" ? "review" : "plan";
 }
-/** Whether an approved plan runs in the session itself: no executor role, or one on the session's own model and thinking level (a role without a thinking level takes the session's). */
-export function runsDirect(executor: Role | undefined, session: { model?: string; thinking: string }): boolean {
-  return !executor || (executor.model === session.model && (executor.thinking ?? session.thinking) === session.thinking);
+/** Whether an approved plan runs in the session itself: no executor role, or one on the session's own model and thinking level (a role without a thinking level takes the session's). `clamp` maps a level to the one the session's model runs at, as pi does, so a level the model cannot use compares as the level it gets. */
+export function runsDirect(executor: Role | undefined, session: { model?: string; thinking: ModelThinkingLevel }, clamp: (level: ModelThinkingLevel) => ModelThinkingLevel): boolean {
+  return !executor || (executor.model === session.model && clamp(executor.thinking ?? session.thinking) === session.thinking);
 }
 /** The mode's system prompt section. It is the same in every phase, so a phase change does not move the cached prefix; the phase arrives as a message (phaseNote). */
 export const MODE_GUIDANCE = ["Orchestrator mode runs every change as a plan, in phases: PLAN, EXECUTE and REVIEW.", "- A message that starts with [orchestrator phase] names the current phase and what it asks of you; follow the latest one.", "- Any change to files, even a small one, goes through orchestrator_plan; questions and explanations need no plan.", "- Every tool stays available in every phase, but edit and write are blocked in PLAN, and in EXECUTE and REVIEW while a separate executor runs the plan; a plan that runs directly in this session may edit. bash is not blocked, so keep to what the phase allows."].join("\n");
