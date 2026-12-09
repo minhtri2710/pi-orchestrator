@@ -3,7 +3,7 @@ import test from "node:test";
 import { lstatSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { advancePlan, blockedTool, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, resumePlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
+import { advancePlan, blockedTool, phaseOf, runsDirect, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, resumePlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
 
 function fixture(): import("./orchestrator-utils.ts").Plan {
   return { id: "p1", goal: "change", approved: true, phase: "execute" as const, createdAt: "now", steps: [
@@ -173,8 +173,21 @@ test("writeConfig resolves symlinks instead of replacing the symlink with a regu
   assert.deepEqual(readConfig(target), { autoApprove: false, enabled: true });
 });
 
-test("blockedTool blocks edit and write for the planner in execute and review only", () => {
+test("blockedTool keeps PLAN read-only, blocks the planner while an executor runs or reviews, and lets a direct plan edit", () => {
   for (const kind of ["execute", "review"] as const) for (const name of ["edit", "write"]) assert.match(blockedTool(kind, name)!, /orchestrator_message/);
-  for (const name of ["edit", "write"]) assert.equal(blockedTool("plan", name), undefined);
-  for (const kind of ["plan", "execute", "review"] as const) for (const name of ["read", "bash"]) assert.equal(blockedTool(kind, name), undefined);
+  for (const name of ["edit", "write"]) assert.match(blockedTool("plan", name)!, /PLAN phase[\s\S]*orchestrator_plan/);
+  for (const name of ["edit", "write"]) assert.equal(blockedTool("direct", name), undefined);
+  for (const kind of ["plan", "execute", "direct", "review"] as const) for (const name of ["read", "bash"]) assert.equal(blockedTool(kind, name), undefined);
+});
+
+test("a plan runs directly when there is no executor role or it is the session's own model and thinking level", () => {
+  const session = { model: "a/own", thinking: "high" };
+  assert.equal(runsDirect(undefined, session), true);
+  assert.equal(runsDirect({ model: "a/own" }, session), true, "a role without a thinking level takes the session's");
+  assert.equal(runsDirect({ model: "a/own", thinking: "high" }, session), true);
+  assert.equal(runsDirect({ model: "a/own", thinking: "low" }, session), false);
+  assert.equal(runsDirect({ model: "b/run", thinking: "high" }, session), false);
+  assert.equal(runsDirect({ model: "a/own" }, { thinking: "high" }), false, "a session without a model hands off");
+  const plan = { ...fixture(), direct: true };
+  assert.deepEqual([phaseOf(plan, true), phaseOf({ ...plan, direct: false }, true), phaseOf(plan, false)], ["direct", "execute", "plan"]);
 });

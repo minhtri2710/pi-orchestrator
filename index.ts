@@ -5,7 +5,7 @@ import { Box, Container, fuzzyFilter, getKeybindings, Input, Markdown, replaceCo
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
-import { advancePlan, applyRow, approvePlan, brief, hasOpenStep, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, rowValue, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
+import { advancePlan, applyRow, approvePlan, brief, hasOpenStep, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, rowValue, runsDirect, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
 import { abortExecutor, closeRuntime, executorActivity, executorEvidence, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { invalidateWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
@@ -17,6 +17,9 @@ import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-dur
 const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_message"];
 /** The tools that only make sense inside a plan; /orchestrator off takes them away again. */
 const PLAN_TOOLS = ["orchestrator_review", "orchestrator_message"];
+/** The session's own step tool, active only while a plan runs directly in the session. */
+const STEP_TOOL = "orchestrator_step";
+const StepSchema = Type.Object({ action: Type.Union([Type.Literal("complete_step"), Type.Literal("replan")]), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) });
 const PlanSchema = Type.Object({
   goal: Type.String({ minLength: 1, maxLength: 4000 }),
   steps: Type.Array(Type.Object({ id: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 4000 }), files: Type.Optional(Type.Array(Type.String(), { maxItems: 100 })), verify: Type.Optional(Type.Array(Type.String(), { maxItems: 20 })), replanIf: Type.Optional(Type.Array(Type.String(), { maxItems: 20 })) }), { minItems: 1, maxItems: 30 }),
@@ -161,13 +164,19 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  /** The orchestrator's tools are active while the mode is on (orchestrator_plan always, as it starts the mode); no other tool changes in any phase, so the tool list in the cached prompt prefix stays the same. */
+  /**
+   * The orchestrator's tools are active while the mode is on (orchestrator_plan always, as it starts the mode), and its
+   * step tool only while a plan runs directly in the session; no other tool changes in any phase, so the tool list in
+   * the cached prompt prefix changes only when a direct plan starts or ends.
+   */
   function reconcileMode() {
     const active = pi.getActiveTools();
-    if (!enabled) { if (PLAN_TOOLS.some((name) => active.includes(name))) pi.setActiveTools(active.filter((name) => !PLAN_TOOLS.includes(name))); return; }
-    const available = new Set(pi.getAllTools().map((tool) => tool.name));
-    const missing = OWN_TOOLS.filter((name) => available.has(name) && !active.includes(name));
-    if (missing.length) pi.setActiveTools([...active, ...missing]);
+    const direct = enabled && executionApproved && plan?.direct === true;
+    const drop = enabled ? (direct ? [] : [STEP_TOOL]) : [...PLAN_TOOLS, STEP_TOOL];
+    const kept = active.filter((name) => !drop.includes(name));
+    const available = enabled ? new Set(pi.getAllTools().map((tool) => tool.name)) : new Set<string>();
+    const missing = [...OWN_TOOLS, ...(direct ? [STEP_TOOL] : [])].filter((name) => available.has(name) && !kept.includes(name));
+    if (missing.length || kept.length !== active.length) pi.setActiveTools([...kept, ...missing]);
   }
 
   async function saveState() {
@@ -485,10 +494,24 @@ export default function (pi: ExtensionAPI) {
     await setEnabled(true, ctx);
     ctx.ui.notify("Orchestrator plan mode is on by default (/orchestrator default off to change).", "info");
   }
-  /** Approves the plan and starts its executor: a conversation of its own, so this session keeps its model, its tools and its prompt. */
-  async function startExecution(ctx: ExtensionContext, value: Plan) {
+  /**
+   * Approves the plan and runs it. The first approval decides where, and the plan keeps it across restarts: directly in
+   * this session when the executor would be the session's own model and thinking level, else on its executor, a
+   * conversation of its own, so this session keeps its model, its tools and its prompt. `trigger` starts a turn for a
+   * direct plan approved outside one.
+   */
+  async function startExecution(ctx: ExtensionContext, value: Plan, trigger = false) {
     const gen = generation, host = runtime;
     if (!host) throw new Error("Durable orchestrator state is not initialized");
+    if (value.phase === "plan") value.direct = runsDirect(config.executor, { model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, thinking: pi.getThinkingLevel() });
+    if (value.direct) {
+      approvePlan(value);
+      executionApproved = true; reconcileMode(); await settle(ctx);
+      if (gen !== generation || plan !== value || !enabled || !executionApproved) return;
+      announced = "direct";
+      pi.sendMessage({ customType: "pi-orchestrator", details: { title: `Executing plan directly · ${planLine(value)}` }, content: `${phaseNote("direct")}\n\n${planText(value)}`, display: true }, trigger ? { deliverAs: "followUp", triggerTurn: true } : { triggerTurn: false });
+      return;
+    }
     const { settings, label } = executorSettings(ctx);
     if (value.setup?.tools) settings.tools = await selectWorkerTools(value.setup.tools);
     approvePlan(value);
@@ -514,7 +537,7 @@ export default function (pi: ExtensionAPI) {
     announced = kind;
     return { message: { customType: "pi-orchestrator", content: phaseNote(kind), display: false } };
   });
-  // Blocks edit/write for the planner while the executor works or the plan is in review. Pi fires tool_call for codemode nested calls too; the executor runs in its own durable runtime and never passes here. The tool list is not touched (cached prefix).
+  // Blocks edit/write in PLAN, and for the planner while the executor works or the plan is in review; a plan running directly in the session may edit. Pi fires tool_call for codemode nested calls too; the executor runs in its own durable runtime and never passes here. The tool list is not touched (cached prefix).
   pi.on("tool_call", (event) => {
     if (!enabled) return;
     const reason = blockedTool(phaseOf(plan, executionApproved), event.toolName);
@@ -539,8 +562,8 @@ export default function (pi: ExtensionAPI) {
     return box;
   });
   pi.registerTool({
-    name: "orchestrator_plan", label: "Orchestrator Plan", description: "Record a concrete plan. With auto-approval on (the default), it is approved at once and execution starts on the executor model; with it off, the user must approve it through /orchestrator approve before execution starts. Choose the executor's tools for this plan with executor.tools, for example read-only tools for a plan that only inspects.", parameters: PlanSchema, prepareArguments: parseJsonStringArguments(PlanSchema),
-    promptGuidelines: ["Choose orchestrator_plan for one multi-step change that needs a plan with verification and is run by a single executor; for independent tasks whose results come back use teamwork_workflow, and for long-lived workers that coordinate on a board use swarm."],
+    name: "orchestrator_plan", label: "Orchestrator Plan", description: "Record a concrete plan; while plan mode is on, every change to files, even a small one, goes through it. With auto-approval on (the default), it is approved at once and runs; with it off, the user must approve it through /orchestrator approve first. It runs on a separate executor when an executor role on another model or thinking level is configured, and otherwise directly in this session, which then executes each step itself and records it with orchestrator_step. Choose a separate executor's tools for this plan with executor.tools, for example read-only tools for a plan that only inspects.", parameters: PlanSchema, prepareArguments: parseJsonStringArguments(PlanSchema),
+    promptGuidelines: ["Choose orchestrator_plan for one change that needs a plan with verification, run by a single executor or by this session; for independent tasks whose results come back use teamwork_workflow, and for long-lived workers that coordinate on a board use swarm."],
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_plan", (value) => recordedLine(value)),
     async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -556,6 +579,7 @@ export default function (pi: ExtensionAPI) {
       if (!autoRuns()) return { content: [{ type: "text", text: `Plan ${value.id} recorded (${value.steps.length} steps).\n\nAwaiting explicit user approval via /orchestrator approve. Do not start executing.` }], details: structuredClone(value) };
       if (plan !== value || !enabled) throw new Error("The plan was replaced or plan mode ended while it was being recorded; record it again.");
       await startExecution(ctx, value);
+      if (value.direct) return { content: [{ type: "text", text: `Plan ${value.id} recorded (${value.steps.length} steps).\n\nAuto-approved. It runs directly in this session, as no executor role on another model or thinking level is configured: execute the running step ${value.steps.find((step) => step.status === "running")?.id} yourself now, verify it, and record it with orchestrator_step(complete_step); the last step finishes the plan, and orchestrator_step(replan) discards it.` }], details: structuredClone(value) };
       return { content: [{ type: "text", text: `Plan ${value.id} recorded (${value.steps.length} steps).\n\nAuto-approved. The executor runs it in a session of its own, on its own model; its steps appear in the checklist and /orchestrator log shows its work. Do not execute the plan yourself: answer the user, and the executor's review message will reach you.` }], details: structuredClone(value) };
     },
   });
@@ -609,6 +633,30 @@ export default function (pi: ExtensionAPI) {
       return { content: [{ type: "text", text: "Sent. The executor carries on; its steps appear in the checklist." }], details: structuredClone(owner) };
     },
   });
+  pi.registerTool({
+    name: STEP_TOOL, label: "Orchestrator Step", defaultActive: false, description: "Record progress on the plan this session runs directly. complete_step marks the running step done, only after you verified it with real commands or checks, and starts the next one; the last one finishes the plan. replan reports that a replan condition triggered or an assumption broke: the plan is discarded and you are back in PLAN.", parameters: StepSchema,
+    renderCall: () => new Container(),
+    renderResult: planResult(STEP_TOOL, (value, args) => args.action === "replan" ? "Replan · plan discarded" : value.phase === "complete" ? `Plan finished · ${planLine(value)}` : `Step ${args.stepId ?? ""} done · ${planLine(value)}`),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      await ensureReady(ctx);
+      const owner = plan;
+      if (!owner || !enabled || !executionApproved || !owner.direct) throw new Error("No plan is running directly in this session");
+      if (params.action === "replan") {
+        executionApproved = false; plan = undefined; announced = "plan"; reconcileMode(); await settle(ctx);
+        return { content: [{ type: "text", text: `Plan ${owner.id} discarded: ${params.evidence}\n\nYou are back in the PLAN phase: files are read-only again. Record a revised plan with orchestrator_plan.` }], details: structuredClone(owner) };
+      }
+      const id = params.stepId ?? owner.steps.find((step) => step.status === "running")?.id;
+      advancePlan(owner, "complete_step", id);
+      if (owner.phase !== "review") { await settle(ctx); return { content: [{ type: "text", text: progress(owner) }], details: structuredClone(owner) }; }
+      // The reviewer would be this same model: the last step finishes the plan.
+      advancePlan(owner, "finish");
+      executionApproved = false; announced = "plan";
+      // With the mode on by default, a finished plan leaves plan mode waiting for the next request, as a new session starts.
+      enabled = config.enabled === true;
+      reconcileMode(); await settle(ctx);
+      return { content: [{ type: "text", text: `Every step is done; plan ${owner.id} is finished.${enabled ? " Plan mode stays on: files are read-only until the next plan runs." : " Plan mode is off."}` }], details: structuredClone(owner) };
+    },
+  });
   pi.registerCommand("orchestrator", {
     description: "Plan, approve, execute, review, or disable orchestrator mode",
     getArgumentCompletions: (prefix) => {
@@ -623,6 +671,7 @@ export default function (pi: ExtensionAPI) {
         const status = planStatus();
         let executor = "";
         if (plan?.executor) executor = " · executor " + plan.executor.model + (executionApproved ? " running" : " stopped");
+        else if (plan?.direct && plan.approved) executor = " · direct";
         const label = plan ? `${plan.phase.toUpperCase()} · ${status}${executor}` : "";        // The TUI draws the plan as markdown in the transcript; other modes get the plain checklist.
         if (plan && ctx.mode === "tui") { pi.appendEntry("pi-orchestrator-status", { markdown: plain(statusMarkdown(plan, label)) }); return; }
         ctx.ui.notify(plan ? plain(`${label}\n${(checklist(plan) ?? [`Plan · ${planLine(plan)}`]).join("\n")}`) : enabled ? "Plan mode enabled; no plan yet." : "Orchestrator disabled.", "info");
@@ -638,10 +687,11 @@ export default function (pi: ExtensionAPI) {
           ctx.ui.notify("Every step is done; the planner finishes the plan with orchestrator_review(finish), or replans.", "warning"); return;
         }
         const shown = plan, text = planText(shown);
-        if (!ctx.hasUI || !(await ctx.ui.confirm("Approve orchestrator plan?", plain(`${text}\n\nApproval starts execution on the executor model. Review each command before running it.`)))) { ctx.ui.notify("Plan not approved.", "info"); return; }
+        const where = shown.phase === "plan" ? runsDirect(config.executor, { model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, thinking: pi.getThinkingLevel() }) : shown.direct;
+        if (!ctx.hasUI || !(await ctx.ui.confirm("Approve orchestrator plan?", plain(`${text}\n\nApproval starts execution ${where ? "directly in this session" : "on the executor model"}. Review each command before running it.`)))) { ctx.ui.notify("Plan not approved.", "info"); return; }
         // Approves only the plan the user read: one replaced or changed meanwhile needs its own review.
         if (plan !== shown || !enabled || executionApproved || planText(shown) !== text) { ctx.ui.notify("The plan changed while awaiting approval; review it and approve again.", "warning"); return; }
-        await startExecution(ctx, shown);
+        await startExecution(ctx, shown, true);
         return;
       }
       const show = (role: Role | undefined) => role ? `${role.model}${role.thinking ? ` (${role.thinking})` : ""}` : "session model";

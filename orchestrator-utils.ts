@@ -6,8 +6,8 @@ import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 export type Step = { id: string; task: string; files?: string[]; verify?: string[]; replanIf?: string[]; status: "pending" | "running" | "done" };
 /** The executor's tools the planner chose for one plan; omitted, it has every tool it has by default. */
 export type ExecutorSetup = { tools: string[] };
-/** `executor` is where the plan executor conversation lives, so a restart finds it again; `model` is its model as the footer shows it. `setup` is the planner's choice of its tools. */
-export type Plan = { id: string; goal: string; steps: Step[]; approved: boolean; phase: "plan" | "execute" | "review" | "complete"; createdAt: string; setup?: ExecutorSetup; executor?: { conversationId: number; submissionId: number; model: string; asking?: boolean } };
+/** `executor` is where the plan executor conversation lives, so a restart finds it again; `model` is its model as the footer shows it. `setup` is the planner's choice of its tools. `direct`, decided at the first approval, runs the plan in the session itself with no executor conversation. */
+export type Plan = { id: string; goal: string; steps: Step[]; approved: boolean; phase: "plan" | "execute" | "review" | "complete"; createdAt: string; setup?: ExecutorSetup; direct?: boolean; executor?: { conversationId: number; submissionId: number; model: string; asking?: boolean } };
 export function validatePlanSteps(steps: readonly { id: string }[]): void {
   const seen = new Set<string>();
   for (const step of steps) {
@@ -54,26 +54,33 @@ export function resumePlan(value: Plan): Plan {
 }
 
 /** The mode's system prompt section for the current phase. */
-export type PhaseKind = "plan" | "execute" | "review";
-/** The phase a plan is in: the executor running it, the planner reviewing it, or planning. */
+export type PhaseKind = "plan" | "execute" | "direct" | "review";
+/** The phase a plan is in: the executor running it, the session running it directly, the planner reviewing it, or planning. */
 export function phaseOf(value: Plan | undefined, executionApproved: boolean): PhaseKind {
-  if (executionApproved) return "execute";
+  if (executionApproved) return value?.direct ? "direct" : "execute";
   return value?.approved && value.phase === "review" ? "review" : "plan";
 }
+/** Whether an approved plan runs in the session itself: no executor role, or one on the session's own model and thinking level (a role without a thinking level takes the session's). */
+export function runsDirect(executor: Role | undefined, session: { model?: string; thinking: string }): boolean {
+  return !executor || (executor.model === session.model && (executor.thinking ?? session.thinking) === session.thinking);
+}
 /** The mode's system prompt section. It is the same in every phase, so a phase change does not move the cached prefix; the phase arrives as a message (phaseNote). */
-export const MODE_GUIDANCE = ["Orchestrator mode runs a plan in phases: PLAN, EXECUTE and REVIEW.", "- A message that starts with [orchestrator phase] names the current phase and what it asks of you; follow the latest one.", "- Every tool stays available in every phase, but edit and write are blocked in EXECUTE and REVIEW; bash is not blocked, so keep to what the phase allows."].join("\n");
+export const MODE_GUIDANCE = ["Orchestrator mode runs every change as a plan, in phases: PLAN, EXECUTE and REVIEW.", "- A message that starts with [orchestrator phase] names the current phase and what it asks of you; follow the latest one.", "- Any change to files, even a small one, goes through orchestrator_plan; questions and explanations need no plan.", "- Every tool stays available in every phase, but edit and write are blocked in PLAN, and in EXECUTE and REVIEW while a separate executor runs the plan; a plan that runs directly in this session may edit. bash is not blocked, so keep to what the phase allows."].join("\n");
 /** Why a tool call is refused in a phase, or undefined when it may run. The tool list never changes (cached prompt prefix), so the refusal happens at call time.
  * shortcut: bash writes are not blocked (no shell parser here); upgrade if planners are seen writing through bash. */
 export function blockedTool(kind: PhaseKind, toolName: string): string | undefined {
-  if ((kind === "execute" || kind === "review") && (toolName === "edit" || toolName === "write")) return `${toolName} is blocked for the planner in the ${kind.toUpperCase()} phase: the executor changes files. Pass the change to the executor with orchestrator_message, or record steps with orchestrator_plan.`;
+  if (toolName !== "edit" && toolName !== "write") return undefined;
+  if (kind === "plan") return `${toolName} is blocked in the PLAN phase: files stay read-only until a plan runs. Record the change, even a small one, with orchestrator_plan.`;
+  if (kind === "execute" || kind === "review") return `${toolName} is blocked for the planner in the ${kind.toUpperCase()} phase: the executor changes files. Pass the change to the executor with orchestrator_message, or record steps with orchestrator_plan.`;
   return undefined;
 }
 /** The message that tells the model its phase. */
 export function phaseNote(kind: PhaseKind): string {
   const head = "[orchestrator phase] ";
   if (kind === "execute") return head + ["You are the planner while the plan is in Orchestrator EXECUTE phase. The executor runs it in a session of its own, on its own model.", "- Answer the user. Do not edit files or run commands that change anything: the executor works in this directory.", "- The executor reports each step; a [plan review] message reaches you when it finishes or stops.", "- To pass the user's words or your own guidance to the executor, call orchestrator_message; it reaches the executor at once. A [executor question] message is the executor asking you: answer it with orchestrator_message.", "- To change course now, call orchestrator_plan or orchestrator_review(replan)."].join("\n");
+  if (kind === "direct") return head + ["You are in Orchestrator EXECUTE phase, running the plan directly in this session: no separate executor, so you do the work.", "- Execute the running step yourself, then verify it with real commands or checks.", "- Record each verified step with orchestrator_step(complete_step), its stepId and the evidence (commands run and their exit status, files with line numbers); it starts the next step, and the last one finishes the plan.", "- If a replanIf condition triggers or an assumption breaks, call orchestrator_step(replan) with what you found: the plan is discarded and you are back in PLAN.", "- Never weaken, skip or delete a test or its assertions to make a check pass."].join("\n");
   if (kind === "review") return head + ["You are in Orchestrator REVIEW phase (planner).", "- Check the executor evidence against the goal and each step verify criteria.", "- Do not edit files or run commands that change anything in this phase; the executor does the work.", "- Call orchestrator_review(finish) only when everything is proven. If steps remain and the work is on track, call orchestrator_review(resume).", "- Otherwise record corrective steps with orchestrator_plan, or call orchestrator_review(replan)."].join("\n");
-  return head + ["You are in Orchestrator PLAN phase.", "- A pure question or code explanation: answer directly, without orchestrator_plan.", "- A single small task (a review, running a command, a small fix): do it directly, without a plan.", "- A multi-step or risky change: inspect first with read-only tools, then call orchestrator_plan with files, verify, and replanIf; change nothing before the plan is recorded."].join("\n");
+  return head + ["You are in Orchestrator PLAN phase. Files are read-only: edit and write are blocked until a plan runs.", "- A question or a code explanation: answer directly, without orchestrator_plan.", "- Any change, even a small one: inspect first with read-only tools, then record it with orchestrator_plan (a short plan for a small change) with files, verify and replanIf.", "- Change nothing before the plan runs, through bash either."].join("\n");
 }
 const MARK = { done: "\u2713", running: "\u25cf", pending: "\u25cb" } as const;
 const doneOf = (value: Plan) => value.steps.filter((step) => step.status === "done").length;

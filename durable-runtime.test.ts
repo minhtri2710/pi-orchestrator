@@ -71,7 +71,7 @@ async function orchestratorHarness(config?: Config) {
   let active = ["read", "bash", "edit", "ffgrep", "docs_lookup"];
   const pi = {
     on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
-    getAllTools: () => ["read", "bash", "edit", "ffgrep", "docs_lookup", "codemode", "orchestrator_plan", "orchestrator_review", "orchestrator_message", "teamwork_workflow"].map((name) => ({ name, ...(name === "docs_lookup" ? { annotations: { readOnlyHint: true } } : {}), ...(name === "codemode" ? { reachesTools: () => "all" } : {}) })),
+    getAllTools: () => ["read", "bash", "edit", "ffgrep", "docs_lookup", "codemode", "orchestrator_plan", "orchestrator_review", "orchestrator_message", "teamwork_workflow", "orchestrator_step"].map((name) => ({ name, ...(name === "docs_lookup" ? { annotations: { readOnlyHint: true } } : {}), ...(name === "codemode" ? { reachesTools: () => "all" } : {}) })),
     getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: (message: any, options: any) => { state.sent.push({ content: message.content, deliverAs: options?.deliverAs, triggerTurn: options?.triggerTurn, display: message.display, details: message.details }); }, registerMessageRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, registerEntryRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, appendEntry: (type: string, data: unknown) => { state.entries.push({ type, data }); },
     getSettings: () => ({}), getThinkingLevel: () => state.thinking, setThinkingLevel: (level: string) => { state.thinking = level; },
   };
@@ -460,7 +460,7 @@ test("a command waits for the default plan mode to finish opening", async () => 
 });
 
 test("without pi-guards, auto-approval still starts the executor, with no warning", async () => {
-  const h = await orchestratorHarness({ autoApprove: true });
+  const h = await orchestratorHarness({ autoApprove: true, executor: { model: "b/run" } });
   delete (globalThis as Record<symbol, unknown>)[GUARDS_KEY];
   try {
     await h.run("on");
@@ -916,6 +916,48 @@ test("a plan's executor tools reach the executor, and unknown tools record nothi
     const plain = await create({});
     await plain.run();
     assert.equal(plain.agents[0].tools, undefined, "without tools the executor keeps today's tools");
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("with no executor role a plan runs directly in the session: edits are allowed, each step is recorded, and the last one finishes the plan", async () => {
+  const h = await orchestratorHarness({ autoApprove: true });
+  const edit = () => h.handlers.tool_call({ toolName: "edit", input: {} }, h.ctx);
+  const step = (args: object) => h.tools.orchestrator_step.execute("t", args, undefined, undefined, h.ctx);
+  try {
+    await h.run("on");
+    assert.match((await edit())?.reason, /PLAN phase/, "PLAN is read-only");
+    assert.equal(h.active().includes("orchestrator_step"), false);
+    const result = await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }, { id: "two", task: "then" }] }, undefined, undefined, h.ctx);
+    assert.match(result.content[0].text, /runs directly in this session/);
+    assert.equal(result.details.direct, true);
+    assert.equal(await edit(), undefined, "a direct plan edits");
+    assert.ok(h.active().includes("orchestrator_step"));
+    assert.match(h.state.sent.at(-1)!.content, /running the plan directly/);
+    await h.start();
+    await h.run("status");
+    assert.match(h.state.notes.at(-1)!, /EXECUTE · approved · direct/, "a restart keeps the plan running directly");
+    assert.match((await step({ action: "complete_step", stepId: "one", evidence: "e" })).content[0].text, /Running step:\n2\. \[running\] then/);
+    assert.match((await step({ action: "complete_step", stepId: "two", evidence: "e" })).content[0].text, /plan-\S+ is finished/);
+    assert.equal(h.hung.started, 0, "no executor conversation ran");
+    assert.equal(h.state.sent.some((message) => /^\[plan review\]/.test(message.content)), false, "no review turn");
+    assert.equal(h.active().includes("orchestrator_step"), false);
+    assert.equal(await h.modeOn(), false, "a finished plan ends the mode, as after a review");
+    await assert.rejects(step({ action: "complete_step", evidence: "e" }), /No plan is running directly/);
+    await h.run("on");
+    await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }] }, undefined, undefined, h.ctx);
+    assert.match((await step({ action: "replan", evidence: "broke" })).content[0].text, /discarded: broke[\s\S]*PLAN phase/);
+    assert.match((await edit())?.reason, /PLAN phase/, "a replan makes files read-only again");
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("an executor role on the session's own model and thinking level runs the plan directly; another model hands it off", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: { model: "s/own", thinking: "medium" } });
+  try {
+    assert.equal((await h.plan()).details.direct, true);
+    await h.run("executor b/run");
+    const handed = await h.plan();
+    assert.equal(handed.details.direct, false);
+    assert.match(handed.content[0].text, /The executor runs it in a session of its own/);
   } finally { await h.run("off"); await h.close(); }
 });
 
