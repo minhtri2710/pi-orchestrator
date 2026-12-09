@@ -163,6 +163,11 @@ export async function executorActivity(runtime: DurableRuntime, ref: ExecutorRef
 const EVIDENCE_ENTRIES = 200, EVIDENCE_LINES = 14, EVIDENCE_CHARS = 3000;
 type Part = { type: string; id?: string; name?: string; arguments?: unknown; text?: string };
 type Msg = { role: string; content: unknown; toolCallId?: string; toolName?: string; isError?: boolean; details?: unknown };
+/** What a codemode call shows of its arguments: its command or path, or the text it was given. */
+const callArg = (args: unknown) => {
+  if (args && typeof args === "object") return argOf(args, "command") ?? argOf(args, "path");
+  return typeof args === "string" ? args : undefined;
+};
 const argOf = (args: unknown, key: string) => { const value = args && typeof args === "object" ? (args as Record<string, unknown>)[key] : undefined; return typeof value === "string" ? value : undefined; };
 /** How a bash or tool result ended: its exit code when it names one, else ok or error. */
 function outcomeOf(result: Msg | undefined): string {
@@ -197,8 +202,7 @@ export async function executorEvidence(runtime: DurableRuntime, ref: ExecutorRef
       else if (part.name === "codemode") {
         for (const call of result ? decodeCodemodeCalls(result) : []) {
           if (call.name !== "bash" && call.name !== "edit" && call.name !== "write") continue;
-          const arg = call.args && typeof call.args === "object" ? (argOf(call.args, "command") ?? argOf(call.args, "path")) : typeof call.args === "string" ? call.args : undefined;
-          lines.push("codemode " + call.name + " [" + call.status + "] " + preview(arg ?? "", 140));
+          lines.push("codemode " + call.name + " [" + call.status + "] " + preview(callArg(call.args) ?? "", 140));
         }
       }
     }

@@ -3,7 +3,7 @@ import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { readJsonObject, writeJsonAtomic } from "@minhtri2710/pi-durable-shared/config-file";
 import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 
-export type Step = { id: string; task: string; files?: string[]; verify?: string[]; replanIf?: string[]; status: "pending" | "running" | "done" | "blocked" };
+export type Step = { id: string; task: string; files?: string[]; verify?: string[]; replanIf?: string[]; status: "pending" | "running" | "done" };
 /** The executor's tools the planner chose for one plan; omitted, it has every tool it has by default. */
 export type ExecutorSetup = { tools: string[] };
 /** `executor` is where the plan executor conversation lives, so a restart finds it again; `model` is its model as the footer shows it. `setup` is the planner's choice of its tools. */
@@ -75,12 +75,15 @@ export function phaseNote(kind: PhaseKind): string {
   if (kind === "review") return head + ["You are in Orchestrator REVIEW phase (planner).", "- Check the executor evidence against the goal and each step verify criteria.", "- Do not edit files or run commands that change anything in this phase; the executor does the work.", "- Call orchestrator_review(finish) only when everything is proven. If steps remain and the work is on track, call orchestrator_review(resume).", "- Otherwise record corrective steps with orchestrator_plan, or call orchestrator_review(replan)."].join("\n");
   return head + ["You are in Orchestrator PLAN phase.", "- A pure question or code explanation: answer directly, without orchestrator_plan.", "- A single small task (a review, running a command, a small fix): do it directly, without a plan.", "- A multi-step or risky change: inspect first with read-only tools, then call orchestrator_plan with files, verify, and replanIf; change nothing before the plan is recorded."].join("\n");
 }
-const MARK = { done: "\u2713", running: "\u25cf", pending: "\u25cb", blocked: "\u2717" } as const;
+const MARK = { done: "\u2713", running: "\u25cf", pending: "\u25cb" } as const;
 const doneOf = (value: Plan) => value.steps.filter((step) => step.status === "done").length;
-/** Where a plan stands in one phrase: `2/8 done · ● step-id`, with `paused` while the planner holds a running step and `review` once every step is done. */
+/** Where a plan stands in one phrase: `2/8 done · ● step-id`, with `stopped` while the planner holds a running step in review and `review` once every step is done. */
 export function planLine(value: Plan): string {
   const running = value.steps.find((step) => step.status === "running");
-  return [`${doneOf(value)}/${value.steps.length} done`, ...(running ? [`${MARK.running} ${running.id}`] : value.phase === "review" ? ["review"] : []), ...(running && value.phase === "review" ? ["stopped"] : [])].join(" · ");
+  const parts = [`${doneOf(value)}/${value.steps.length} done`];
+  if (running) parts.push(`${MARK.running} ${running.id}`); else if (value.phase === "review") parts.push("review");
+  if (running && value.phase === "review") parts.push("stopped");
+  return parts.join(" · ");
 }
 /** A goal or task in one short line: its first line, up to the first sentence end, cut with an ellipsis past `max` characters. */
 export function brief(text: string, max = 60): string {

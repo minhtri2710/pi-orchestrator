@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { Type } from "typebox";
-import { DynamicBorder, FooterComponent, getAgentDir, getMarkdownTheme, getSelectListTheme, getSettingsListTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { DynamicBorder, FooterComponent, getAgentDir, getMarkdownTheme, getSelectListTheme, getSettingsListTheme, type ExtensionAPI, type ExtensionContext, type ThemeColor } from "@earendil-works/pi-coding-agent";
 import { Box, Container, fuzzyFilter, getKeybindings, Input, Markdown, replaceControlCharacters, SelectList, SettingsList, Text, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -48,7 +48,7 @@ const toneOf = (action?: string) => {
 
 /** A tool result that shows one line from its details (a snapshot of the plan) and opens to the whole plan and the text the model reads; an error, a partial or a result without a plan shows that text as is. */
 function planResult(label: string, line: (value: Plan, args: { action?: string; stepId?: string }) => string) {
-  return (result: { content: { type: string; text?: string }[]; details?: unknown }, options: { expanded: boolean; isPartial: boolean }, theme: { fg(color: any, text: string): string; bold(text: string): string }, context: { isError: boolean; args: unknown; keyHint(id: string, description: string): string }) => {
+  return (result: { content: { type: string; text?: string }[]; details?: unknown }, options: { expanded: boolean; isPartial: boolean }, theme: { fg(color: ThemeColor, text: string): string; bold(text: string): string }, context: { isError: boolean; args: unknown; keyHint(id: string, description: string): string }) => {
     const text = plain(result.content.map((part) => part.type === "text" ? part.text ?? "" : "").join("\n"));
     const value = result.details as Plan | undefined;
     if (options.isPartial || !value?.steps) return new Text(`${theme.fg("toolTitle", theme.bold(label))} ${context.isError ? theme.fg("error", text) : text}`, 0, 0);
@@ -273,11 +273,11 @@ export default function (pi: ExtensionAPI) {
     // One screen row per line: a wrapped line would push the checklist off a narrow screen.
     // A snapshot, painted with the theme the widget is built with.
     const shown = enabled && checklist(plan) ? structuredClone(plan) : undefined;
-    const COLOR: Record<PaintKind, string> = { header: "accent", more: "dim", done: "success", running: "accent", pending: "muted", blocked: "error" };
+    const COLOR: Record<PaintKind, ThemeColor> = { header: "accent", more: "dim", done: "success", running: "accent", pending: "muted" };
     if (!shown) repaint = undefined;
     ctx.ui.setWidget("pi-orchestrator-steps", shown ? (tui, theme) => {
       repaint = () => tui?.requestRender();
-      const paint = (kind: PaintKind, line: string) => { const text = theme.fg(COLOR[kind] as "accent", replaceControlCharacters(line)); return kind === "header" ? theme.bold(text) : text; };
+      const paint = (kind: PaintKind, line: string) => { const text = theme.fg(COLOR[kind], replaceControlCharacters(line)); return kind === "header" ? theme.bold(text) : text; };
       return {
         render: (width: number) => {
           const row = activityLine();
@@ -653,7 +653,9 @@ export default function (pi: ExtensionAPI) {
       const action = args.trim() || "status";
       if (action === "status") {
         const status = planStatus();
-        const label = plan ? `${plan.phase.toUpperCase()} · ${status}${plan.executor ? " · executor " + plan.executor.model + (executionApproved ? " running" : " stopped") : ""}` : "";        // The TUI draws the plan as markdown in the transcript; other modes get the plain checklist.
+        let executor = "";
+        if (plan?.executor) executor = " · executor " + plan.executor.model + (executionApproved ? " running" : " stopped");
+        const label = plan ? `${plan.phase.toUpperCase()} · ${status}${executor}` : "";        // The TUI draws the plan as markdown in the transcript; other modes get the plain checklist.
         if (plan && ctx.mode === "tui") { pi.appendEntry("pi-orchestrator-status", { markdown: plain(statusMarkdown(plan, label)) }); return; }
         ctx.ui.notify(plan ? plain(`${label}\n${(checklist(plan) ?? [`Plan · ${planLine(plan)}`]).join("\n")}`) : enabled ? "Plan mode enabled; no plan yet." : "Orchestrator disabled.", "info");
         return;
