@@ -5,7 +5,7 @@ import { Box, Container, fuzzyFilter, getKeybindings, Input, Markdown, replaceCo
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
-import { advancePlan, applyRow, approvePlan, brief, hasOpenStep, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, roleFor, rowValue, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
+import { advancePlan, applyRow, approvePlan, brief, hasOpenStep, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, rowValue, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
 import { abortExecutor, closeRuntime, executorActivity, executorEvidence, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { invalidateWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
@@ -24,9 +24,8 @@ const PlanSchema = Type.Object({
     tools: Type.Optional(Type.Array(Type.String({ description: WORKER_TOOLS_DESCRIPTION }), { description: "The tools the executor has, besides orchestrator_step and code mode; omitted: every tool it has by default" })),
   }, { description: "The executor's tools for this plan" })),
 });
-/** `originalModel` is the session's model and thinking before a role switched them, restored when the mode ends. */
-type Persisted = { enabled: boolean; plan: Plan | null; originalModel?: Role | null } & Record<string, JsonValue>;
-const OrchestratorState = defineDoc<Persisted>({ kind: "orchestrator.state", version: 1, scope: "session", initial: () => ({ enabled: false, plan: null, originalModel: null }), checkpointWhen: (_value, _ops, info) => info.deltasSinceBase > 32 });
+type Persisted = { enabled: boolean; plan: Plan | null } & Record<string, JsonValue>;
+const OrchestratorState = defineDoc<Persisted>({ kind: "orchestrator.state", version: 1, scope: "session", initial: () => ({ enabled: false, plan: null }), checkpointWhen: (_value, _ops, info) => info.deltasSinceBase > 32 });
 const configFile = () => join(getAgentDir(), CONFIG_FILE);
 /** One step as the model reads it: its task, files, checks and replan conditions. */
 function stepText(step: Step, i: number, full = false) { if (step.status === "done" && !full) return `${i + 1}. [done] ${step.id}`; return `${i + 1}. [${step.status}] ${step.task}${step.files?.length ? ` (files: ${step.files.join(", ")})` : ""}${step.verify?.length ? ` Verify: ${step.verify.join("; ")}` : ""}${step.replanIf?.length ? ` Replan if: ${step.replanIf.join("; ")}` : ""}`; }
@@ -85,8 +84,8 @@ class ModelPicker implements Component {
 }
 
 const ROW_HELP: Partial<Record<ModelRow, string>> = { auto: "on: a recorded plan runs at once; off: it waits for /orchestrator approve", default: "on: a session with no saved orchestrator state starts in plan mode" };
-const ROW_LABEL: Record<ModelRow, string> = { planner: "Planner", "planner.thinking": "Planner thinking", executor: "Executor", "executor.thinking": "Executor thinking", auto: "Auto-approve", default: "On in new sessions" };
-/** /orchestrator models: both roles, their thinking levels, and auto-approval on one screen, framed like /settings. */
+const ROW_LABEL: Record<ModelRow, string> = { executor: "Executor", "executor.thinking": "Executor thinking", auto: "Auto-approve", default: "On in new sessions" };
+/** /orchestrator models: the executor, its thinking level, and auto-approval on one screen, framed like /settings. */
 class ModelsView implements Component {
   private border: DynamicBorder;
   private list: SettingsList;
@@ -97,8 +96,8 @@ class ModelsView implements Component {
     const rowHelp = (row: ModelRow) => {
       const help = ROW_HELP[row];
       if (help !== undefined) return help;
-      if (row.endsWith("thinking")) return "Thinking level for this role; default keeps the session's";
-      return "Model for this phase; off runs it on the session's model";
+      if (row.endsWith("thinking")) return "Thinking level for the executor; default keeps the session's";
+      return "Model for the executor; off runs it on the session's model";
     };
     const rowFields = (row: ModelRow) => {
       if (row === "auto" || row === "default") return { values: ["on", "off"] };
@@ -132,10 +131,9 @@ export default function (pi: ExtensionAPI) {
   let runtime: DurableRuntime | undefined;
   let initialized = false;
   let initializing: Promise<void> | undefined;
-  /** `<agent dir>/pi-orchestrator.json`; one that does not parse turns auto-approval and the roles off until fixed. */
+  /** `<agent dir>/pi-orchestrator.json`; one that does not parse turns auto-approval and the executor role off until fixed. */
   let config: Config = { autoApprove: true };
   let configError: string | undefined;
-  let originalModel: Role | null = null;
   /** Bumped by each session start and shutdown; a load begun under an older one drops its result. */
   let generation = 0;
   /** Set when the session had no saved orchestrator state, so the configured default applies to it. */
@@ -158,7 +156,7 @@ export default function (pi: ExtensionAPI) {
     catch (error) {
       config = { autoApprove: false };
       const message = error instanceof Error ? error.message : String(error);
-      if (message !== configError) ctx.ui.notify(`pi-orchestrator: ${message}; auto-approval and roles are off until it is fixed.`, "error");
+      if (message !== configError) ctx.ui.notify(`pi-orchestrator: ${message}; auto-approval and the executor role are off until it is fixed.`, "error");
       configError = message;
     }
   }
@@ -178,38 +176,13 @@ export default function (pi: ExtensionAPI) {
       const state = await tx.doc(OrchestratorState);
       state.enabled = enabled;
       state.plan = plan ?? null;
-      state.originalModel = originalModel;
     }, BACKGROUND_CONTEXT);
   }
 
   /**
-   * Runs the session on the model of the current phase's role: the planner before approval, the executor after it. The
-   * first switch keeps the session's own model, which comes back once the mode ends. A model that is missing or has no
-   * credentials leaves the session as it is and says so.
-   */
-  async function applyRole(ctx: ExtensionContext) {
-    const role = roleFor(enabled, config);
-    const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
-    const own = current ? { model: current, thinking: pi.getThinkingLevel() } : null;
-    // A phase without a role runs on the session's own model, also while the mode is on.
-    const target = role ?? originalModel ?? undefined;
-    if (!target) return;
-    if (target.model !== current) {
-      const spec = parseModel(target.model), model = spec && ctx.modelRegistry.find(spec.provider, spec.modelId);
-      if (!model || !(await pi.setModel(model))) { ctx.ui.notify(`Orchestrator: ${target.model} is not available; staying on ${current ?? "the current model"}.`, "warning"); return; }
-    }
-    const thinking = target.thinking ?? (role ? originalModel?.thinking : undefined);
-    if (thinking) pi.setThinkingLevel(thinking);
-    // Kept only once a role has switched the session, so a model the user picks after a failed switch is theirs.
-    if (role && !originalModel) originalModel = own;
-    // Forgotten only once restored, so a failed restore is retried by the next switch.
-    if (!enabled) originalModel = null;
-  }
-
-  /**
-   * While the mode is on, the footer's model slot names the phase before the model the session runs on now, which a
-   * failed role switch leaves unchanged. Pi lets an extension replace only the whole footer, so this hands Pi's own
-   * FooterComponent a view of the session whose model id carries the phase; Pi's footer comes back when the mode ends.
+   * While the mode is on, the footer's model slot names the phase before the model the session runs on. Pi lets an
+   * extension replace only the whole footer, so this hands Pi's own FooterComponent a view of the session whose model
+   * id carries the phase; Pi's footer comes back when the mode ends.
    * The view holds only the session fields FooterComponent reads; Pi keeps some of them off the extension context.
    */
   let footerShown = false;
@@ -382,20 +355,20 @@ export default function (pi: ExtensionAPI) {
     }).catch((error) => { watching.delete(id); reportError(ctx, error); });
   }
 
-  /** Saves the state and shows it; the session itself stays on the planner whatever the phase. */
+  /** Saves the state and shows it; the session itself stays on its own model, the planner, whatever the phase. */
   async function settle(ctx: ExtensionContext) {
     loadConfig(ctx);
     if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {});
-    try { await applyRole(ctx); } finally { showFooter(ctx); await saveState(); }
+    try { showFooter(ctx); } finally { await saveState(); }
   }
 
-  /** The executor's model and thinking: its role in the config, else the session's own from before any role changed it. */
+  /** The executor's model and thinking: its role in the config, else the session's own. */
   function executorSettings(ctx: ExtensionContext): { settings: ExecutorSettings; label: string } {
-    const role = config.executor, own = originalModel ?? (ctx.model ? { model: `${ctx.model.provider}/${ctx.model.id}`, thinking: pi.getThinkingLevel() } : undefined);
-    const spec = role?.model ?? own?.model ?? "";
+    const role = config.executor;
+    const spec = role?.model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "");
     const model = resolveModel(ctx.modelRegistry, spec);
     const session = pi.getSettings();
-    return { label: spec, settings: { model, thinking: role?.thinking ?? own?.thinking ?? pi.getThinkingLevel(), compaction: session.compaction as CompactionSettings | undefined, codemode: codemodeOf(session as never) } };
+    return { label: spec, settings: { model, thinking: role?.thinking ?? pi.getThinkingLevel(), compaction: session.compaction as CompactionSettings | undefined, codemode: codemodeOf(session as never) } };
   }
 
   /** What the executor's orchestrator_step tool does in this session: a step done moves the plan on, the last one or a replan hands it to the planner. */
@@ -443,7 +416,6 @@ export default function (pi: ExtensionAPI) {
       plan = undefined;
       enabled = false;
       executionApproved = false;
-      originalModel = null;
       initialized = true;
       fresh = true;
       showFooter(ctx);
@@ -461,7 +433,6 @@ export default function (pi: ExtensionAPI) {
     activeRuntimeCtx = ctx;
     plan = saved?.plan ?? undefined;
     enabled = saved?.enabled ?? false;
-    originalModel = saved?.originalModel ?? null;
     if (plan?.executor) setStepHandler(plan.executor.conversationId, onStep);
     // Without auto-approval, approval does not outlive the runtime: a plan executing or in review needs /orchestrator approve again, and its executor stops.
     // With auto-approval nobody would grant it again, so a plan executing keeps its executor, which the harness resumed, and a plan in review stays with the planner.
@@ -470,16 +441,13 @@ export default function (pi: ExtensionAPI) {
     if (plan && !autoRuns()) { revoked = plan.approved; plan.approved = false; }
     executionApproved = Boolean(enabled && autoRuns() && plan?.approved && plan.phase === "execute");
     reconcileMode();
-    const held = originalModel;
-    try { await applyRole(ctx); } catch (error) { ctx.ui.notify(`Orchestrator could not switch models: ${error instanceof Error ? error.message : String(error)}`, "warning"); }
-    if (gen !== generation) return;
     initialized = true;
     showFooter(ctx);
     const kept = executionApproved || Boolean(enabled && plan?.approved && plan.phase === "review");
     const ended = !kept && Boolean(plan?.executor);
     if (ended) endExecutor(ctx);
     if (executionApproved) watchExecutor(ctx);
-    if (ended || revoked || originalModel !== held) void saveState().catch((error) => reportError(ctx, error));
+    if (ended || revoked) void saveState().catch((error) => reportError(ctx, error));
   }
 
   async function ensureInitialized(ctx: ExtensionContext, recoverOnly = false) {
@@ -644,7 +612,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand("orchestrator", {
     description: "Plan, approve, execute, review, or disable orchestrator mode",
     getArgumentCompletions: (prefix) => {
-      const values = ["on", "off", "status", "approve", "log", "models", "planner", "executor", "auto on", "auto off", "default on", "default off"];
+      const values = ["on", "off", "status", "approve", "log", "models", "executor", "auto on", "auto off", "default on", "default off"];
       const hits = values.filter((value) => value.startsWith(prefix));
       return hits.length ? [...hits, ...values.filter((value) => !value.startsWith(prefix))].map((value) => ({ value, label: value })) : null;
     },
@@ -686,7 +654,7 @@ export default function (pi: ExtensionAPI) {
       };
       if (action === "models") {
         const summary = `Session model: ${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "none"}. Saved to ${configFile()}${configError ? ` (invalid: ${configError})` : ""}.`;
-        if (ctx.mode !== "tui") { ctx.ui.notify(`${summary}\nPlanner: ${show(config.planner)}\nExecutor: ${show(config.executor)}\nAuto-approve: ${config.autoApprove ? "on" : "off"}\nOn in new sessions: ${config.enabled ? "on" : "off"}\nSet with /orchestrator planner|executor provider/id [thinking] | off, /orchestrator auto on|off, /orchestrator default on|off.`, "info"); return; }
+        if (ctx.mode !== "tui") { ctx.ui.notify(`${summary}\nExecutor: ${show(config.executor)}\nAuto-approve: ${config.autoApprove ? "on" : "off"}\nOn in new sessions: ${config.enabled ? "on" : "off"}\nSet with /orchestrator executor provider/id [thinking] | off, /orchestrator auto on|off, /orchestrator default on|off.`, "info"); return; }
         const models = ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`);
         // Saves run one after another, in the order the rows changed.
         let saving = Promise.resolve();
@@ -710,7 +678,7 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       const [verb = "", ...rest] = action.split(/\s+/);
-      if (verb === "planner" || verb === "executor") {
+      if (verb === "executor") {
         let role: Role | null;
         try { role = parseRole(rest.join(" ")); } catch (error) { ctx.ui.notify(`/orchestrator ${verb}: ${(error as Error).message}`, "warning"); return; }
         const next: Config = { ...config };
@@ -730,7 +698,7 @@ export default function (pi: ExtensionAPI) {
       }
       if (action === "on" && enabled) { ctx.ui.notify("Plan mode is already enabled; nothing changed.", "info"); return; }
       if (action === "on") { await setEnabled(true, ctx); ctx.ui.notify(config.autoApprove ? "Plan mode enabled. Record a plan with orchestrator_plan; it then runs at once." : "Plan mode enabled. Create a plan, inspect it, then use /orchestrator approve.", "info"); return; }
-      ctx.ui.notify("Usage: /orchestrator on|off|status|approve|log [limit] [before]|models|planner|executor|auto on|off|default on|off", "info");
+      ctx.ui.notify("Usage: /orchestrator on|off|status|approve|log [limit] [before]|models|executor|auto on|off|default on|off", "info");
     },
   });
   pi.on("mcp_servers_change", () => { invalidateWorkerMcp(); });

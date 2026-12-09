@@ -129,7 +129,6 @@ export function reviewLine(action: string | undefined, value: Plan): string {
 }
 
 export type Role = { model: string; thinking?: ModelThinkingLevel };
-export type Roles = { planner?: Role; executor?: Role };
 const LEVELS: readonly string[] = MODEL_THINKING_LEVELS;
 const isLevel = (value: string): value is ModelThinkingLevel => LEVELS.includes(value);
 /** A role's model: provider/id with no whitespace. */
@@ -142,8 +141,8 @@ export function parseRole(args: string): Role | null {
   return thinking ? { model, thinking: thinking as ModelThinkingLevel } : { model };
 }
 export const CONFIG_FILE = "pi-orchestrator.json";
-/** `autoApprove` starts execution as soon as a plan is recorded; `enabled` turns the mode on in a session with no saved state; the roles pick each phase's model. */
-export type Config = Roles & { autoApprove: boolean; enabled?: boolean };
+/** `autoApprove` starts execution as soon as a plan is recorded; `enabled` turns the mode on in a session with no saved state; `executor` picks the executor's model, else it runs on the session's. The session's own model always plans. */
+export type Config = { autoApprove: boolean; enabled?: boolean; executor?: Role };
 function roleOf(value: unknown, field: string, file: string): Role | undefined {
   if (value === undefined) return undefined;
   const raw = value as { model?: unknown; thinking?: unknown } | null;
@@ -151,26 +150,26 @@ function roleOf(value: unknown, field: string, file: string): Role | undefined {
   return raw.thinking === undefined ? { model: raw.model } : { model: raw.model, thinking: raw.thinking as ModelThinkingLevel };
 }
 
-/** `<agent dir>/pi-orchestrator.json`; a missing file auto-approves with no roles. */
+/** `<agent dir>/pi-orchestrator.json`; a missing file auto-approves with no executor role. Unknown keys are ignored. */
 export function readConfig(file: string): Config {
   const parsed = readJsonObject(file);
   if (!parsed) return { autoApprove: true };
-  const raw = parsed as { autoApprove?: unknown; enabled?: unknown; planner?: unknown; executor?: unknown };
+  const raw = parsed as { autoApprove?: unknown; enabled?: unknown; executor?: unknown };
   for (const field of ["autoApprove", "enabled"] as const) if (raw[field] !== undefined && typeof raw[field] !== "boolean") throw new Error(`${field} in ${file} must be true or false`);
-  const planner = roleOf(raw.planner, "planner", file), executor = roleOf(raw.executor, "executor", file);
-  return { autoApprove: raw.autoApprove as boolean | undefined ?? true, ...(raw.enabled !== undefined ? { enabled: raw.enabled as boolean } : {}), ...(planner ? { planner } : {}), ...(executor ? { executor } : {}) };
+  const executor = roleOf(raw.executor, "executor", file);
+  return { autoApprove: raw.autoApprove as boolean | undefined ?? true, ...(raw.enabled !== undefined ? { enabled: raw.enabled as boolean } : {}), ...(executor ? { executor } : {}) };
 }
 
 export const writeConfig = (file: string, config: Config) => writeJsonAtomic(file, config);
 
-/** /orchestrator models rows: each role's model and thinking level, auto-approval, and whether new sessions start on. */
-export const MODEL_ROWS = ["planner", "planner.thinking", "executor", "executor.thinking", "auto", "default"] as const;
+/** /orchestrator models rows: the executor's model and thinking level, auto-approval, and whether new sessions start on. */
+export const MODEL_ROWS = ["executor", "executor.thinking", "auto", "default"] as const;
 export type ModelRow = (typeof MODEL_ROWS)[number];
 export const THINKING_VALUES = ["default", ...LEVELS];
 export function rowValue(config: Config, row: ModelRow): string {
   if (row === "auto") return config.autoApprove ? "on" : "off";
   if (row === "default") return config.enabled ? "on" : "off";
-  const [role, field] = row.split(".") as ["planner" | "executor", string | undefined];
+  const [role, field] = row.split(".") as ["executor", string | undefined];
   const current = config[role];
   if (!field) return current?.model ?? "off";
   return current ? current.thinking ?? "default" : "-";
@@ -180,7 +179,7 @@ export function applyRow(config: Config, row: ModelRow, value: string): Config {
   if (rowValue(config, row) === value) return config;
   if (row === "auto") return { ...config, autoApprove: value === "on" };
   if (row === "default") return { ...config, enabled: value === "on" };
-  const [role, field] = row.split(".") as ["planner" | "executor", string | undefined];
+  const [role, field] = row.split(".") as ["executor", string | undefined];
   const current = config[role], next: Config = { ...config };
   if (!field) {
     if (value === "off") delete next[role];
@@ -190,9 +189,4 @@ export function applyRow(config: Config, row: ModelRow, value: string): Config {
   if (!current) return config;
   next[role] = value === "default" ? { model: current.model } : parseRole(`${current.model} ${value}`)!;
   return next;
-}
-
-/** The role the session runs in while the mode is on: the planner. The executor is its own conversation. */
-export function roleFor(enabled: boolean, roles: Roles): Role | undefined {
-  return enabled ? roles.planner : undefined;
 }

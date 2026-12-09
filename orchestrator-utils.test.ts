@@ -3,7 +3,7 @@ import test from "node:test";
 import { lstatSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { advancePlan, blockedTool, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, resumePlan, roleFor, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
+import { advancePlan, blockedTool, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, resumePlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
 
 function fixture(): import("./orchestrator-utils.ts").Plan {
   return { id: "p1", goal: "change", approved: true, phase: "execute" as const, createdAt: "now", steps: [
@@ -124,44 +124,41 @@ test("the config file auto-approves by default, round-trips, and rejects malform
   t.after(() => rmSync(dir, { recursive: true }));
   const file = join(dir, "pi-orchestrator.json");
   assert.deepEqual(readConfig(file), { autoApprove: true });
-  const config: Config = { autoApprove: false, enabled: true, planner: { model: "a/plan", thinking: "high" }, executor: { model: "b/run" } };
+  const config: Config = { autoApprove: false, enabled: true, executor: { model: "b/run", thinking: "high" } };
   writeConfig(file, config);
   assert.deepEqual(readConfig(file), config);
   writeConfig(file, config);
   assert.equal(statSync(file).mode & 0o777, 0o600);
-  for (const [bad, message] of [["[]", /JSON object/], [`{"autoApprove":"yes"}`, /autoApprove/], [`{"enabled":1}`, /enabled/], [`{"planner":{"model":"nope"}}`, /planner/], [`{"executor":{"model":"a/b","thinking":"huge"}}`, /executor/], ["{", /JSON/]] as const) {
+  for (const [bad, message] of [["[]", /JSON object/], [`{"autoApprove":"yes"}`, /autoApprove/], [`{"enabled":1}`, /enabled/], [`{"executor":{"model":"nope"}}`, /executor/], [`{"executor":{"model":"a/b","thinking":"huge"}}`, /executor/], ["{", /JSON/]] as const) {
     writeFileSync(file, bad);
     assert.throws(() => readConfig(file), message, bad);
   }
 });
 
-test("/orchestrator models rows set both roles, their thinking levels, and auto-approval", () => {
+test("/orchestrator models rows set the executor, its thinking level, and auto-approval", () => {
   let config: Config = { autoApprove: true };
-  assert.equal(rowValue(config, "planner.thinking"), "-");
-  assert.equal(applyRow(config, "planner.thinking", "high"), config, "no thinking level without a model");
-  config = applyRow(config, "planner", "a/plan");
-  config = applyRow(config, "planner.thinking", "high");
-  for (const [row, value] of [["planner", "a/plan"], ["planner.thinking", "high"], ["executor", "off"], ["auto", "on"]] as const) assert.equal(applyRow(config, row, value), config, `${row} unchanged`);
-  config = applyRow(config, "planner", "a/other");
+  assert.equal(rowValue(config, "executor.thinking"), "-");
+  assert.equal(applyRow(config, "executor.thinking", "high"), config, "no thinking level without a model");
+  config = applyRow(config, "executor", "a/run");
+  config = applyRow(config, "executor.thinking", "high");
+  for (const [row, value] of [["executor", "a/run"], ["executor.thinking", "high"], ["auto", "on"]] as const) assert.equal(applyRow(config, row, value), config, `${row} unchanged`);
   config = applyRow(config, "executor", "b/run");
   config = applyRow(config, "auto", "off");
-  assert.deepEqual(config, { autoApprove: false, planner: { model: "a/other", thinking: "high" }, executor: { model: "b/run" } });
-  assert.deepEqual([rowValue(config, "planner"), rowValue(config, "planner.thinking"), rowValue(config, "executor.thinking"), rowValue(config, "auto")], ["a/other", "high", "default", "off"]);
-  config = applyRow(applyRow(config, "planner.thinking", "default"), "executor", "off");
-  assert.deepEqual(config, { autoApprove: false, planner: { model: "a/other" } });
+  assert.deepEqual(config, { autoApprove: false, executor: { model: "b/run", thinking: "high" } });
+  assert.deepEqual([rowValue(config, "executor"), rowValue(config, "executor.thinking"), rowValue(config, "auto")], ["b/run", "high", "off"]);
+  config = applyRow(config, "executor.thinking", "default");
+  assert.deepEqual([rowValue(config, "executor"), rowValue(config, "executor.thinking")], ["b/run", "default"]);
+  config = applyRow(config, "executor", "off");
+  assert.deepEqual(config, { autoApprove: false });
   assert.equal(rowValue(config, "default"), "off");
   assert.equal(rowValue(applyRow(config, "default", "on"), "default"), "on");
 });
 
-test("a role is provider/id with an optional thinking level, or off; the mode picks the planner", () => {
+test("a role is provider/id with an optional thinking level, or off", () => {
   assert.deepEqual(parseRole("cliproxyapi/gpt-6.2-sol xhigh"), { model: "cliproxyapi/gpt-6.2-sol", thinking: "xhigh" });
   assert.deepEqual(parseRole(" anthropic/claude "), { model: "anthropic/claude" });
   assert.equal(parseRole("off"), null);
   for (const bad of ["", "claude", "a/b huge", "a/b high extra"]) assert.throws(() => parseRole(bad), /provider\/id/);
-  const roles = { planner: { model: "a/plan" }, executor: { model: "b/run" } };
-  assert.equal(roleFor(true, roles), roles.planner);
-  assert.equal(roleFor(false, roles), undefined);
-  assert.equal(roleFor(true, { executor: roles.executor }), undefined);
 });
 
 test("writeConfig resolves symlinks instead of replacing the symlink with a regular file", (t) => {
