@@ -9,16 +9,14 @@
   "license": "MIT",
   "dependencies": {
     "@earendil-works/chord": "1.8.0",
-    "@earendil-works/pi-codemode": "1.8.0",
     "@earendil-works/pi-durable": "1.8.0",
-    "@minhtri2710/pi-durable-shared": "^3.0.0",
-    "proper-lockfile": "4.1.2"
+    "@minhtri2710/pi-durable-shared": "^3.0.0"
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": "*",
-    "@earendil-works/pi-coding-agent": "*",
-    "@earendil-works/pi-tui": "*",
-    "typebox": "*"
+    "@earendil-works/pi-ai": ">=1.8.0",
+    "@earendil-works/pi-coding-agent": ">=1.8.0",
+    "@earendil-works/pi-tui": ">=1.8.0",
+    "typebox": ">=1.4.7"
   },
   "pi": {
     "extensions": [
@@ -35,7 +33,6 @@
     "@earendil-works/pi-coding-agent": "1.8.0",
     "@earendil-works/pi-tui": "1.8.0",
     "@types/node": "^22.20.7",
-    "@types/proper-lockfile": "4.1.4",
     "typebox": "1.4.7",
     "typescript": "^7.0.2"
   }
