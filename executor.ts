@@ -213,6 +213,15 @@ export async function executorEvidence(runtime: DurableRuntime, ref: ExecutorRef
   return text;
 }
 
+/** One entry of the executor's conversation in full (a [system] entry's whole prompt and tool descriptions); an unknown id throws. */
+export async function executorEntry(runtime: DurableRuntime, ref: ExecutorRef, id: number) {
+  const conversation = await runtime.harness.conversation(ref.conversationId as ConversationId, BACKGROUND_CONTEXT);
+  if (!conversation) throw new Error("The executor's conversation is missing.");
+  const entry = (await conversation.entries({ minEntryId: id as EntryId, maxEntryId: id as EntryId }, 1, undefined, BACKGROUND_CONTEXT)).items[0];
+  if (!entry) throw new Error("The executor's conversation has no entry " + id + ".");
+  return ("#" + entry.id + " [" + entry.kind + "] " + entryText(entry, { full: true })).split("\n").map(replaceControlCharacters).join("\n");
+}
+
 /** The newest entries of the executor's conversation, oldest first; "before" reads the page before an entry. */
 export async function executorLog(runtime: DurableRuntime, ref: ExecutorRef, limit = 40, before?: number) {
   const conversation = await runtime.harness.conversation(ref.conversationId as ConversationId, BACKGROUND_CONTEXT);

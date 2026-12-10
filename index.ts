@@ -7,7 +7,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import { advancePlan, applyRow, approvePlan, brief, hasOpenStep, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, rowValue, runsDirect, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
-import { abortExecutor, closeRuntime, executorActivity, executorEvidence, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
+import { abortExecutor, closeRuntime, executorActivity, executorEntry, executorEvidence, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { invalidateWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
@@ -718,6 +718,12 @@ export default function (pi: ExtensionAPI) {
         await saving;
         return;
       }
+      const logEntry = /^log\s+entry\s+(\d+)$/.exec(action);
+      if (logEntry) {
+        if (!plan?.executor || !runtime) { ctx.ui.notify("There is no executor yet.", "info"); return; }
+        try { ctx.ui.notify(plain(await executorEntry(runtime, plan.executor, Number(logEntry[1]))), "info"); } catch (error) { ctx.ui.notify(plain((error as Error).message), "error"); }
+        return;
+      }
       const logArgs = /^log(?:\s+(\d+))?(?:\s+(\d+))?$/.exec(action);
       if (logArgs) {
         if (!plan?.executor || !runtime) { ctx.ui.notify("There is no executor yet.", "info"); return; }
@@ -749,7 +755,7 @@ export default function (pi: ExtensionAPI) {
       }
       if (action === "on" && enabled) { ctx.ui.notify("Plan mode is already enabled; nothing changed.", "info"); return; }
       if (action === "on") { await setEnabled(true, ctx); ctx.ui.notify(config.autoApprove ? "Plan mode enabled. Record a plan with orchestrator_plan; it then runs at once." : "Plan mode enabled. Create a plan, inspect it, then use /orchestrator approve.", "info"); return; }
-      ctx.ui.notify("Usage: /orchestrator on|off|status|approve|log [limit] [before]|models|executor|auto on|off|default on|off", "info");
+      ctx.ui.notify("Usage: /orchestrator on|off|status|approve|log [limit] [before]|log entry <id>|models|executor|auto on|off|default on|off", "info");
     },
   });
   pi.on("mcp_servers_change", () => { invalidateWorkerMcp(); });

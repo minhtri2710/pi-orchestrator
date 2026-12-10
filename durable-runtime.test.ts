@@ -58,7 +58,7 @@ test("a step call through the tool of an older copy of executor.ts reaches the h
 });
 
 /** One orchestrator instance on a fake Pi. It has no setModel: the mode never switches the session's model. */
-async function orchestratorHarness(config?: Config) {
+async function orchestratorHarness(config?: Config, settings: object = {}) {
   setConfig(config);
   const { default: orchestrator } = await import("./index.ts");
   const commands: Record<string, any> = {}, tools: Record<string, any> = {}, handlers: Record<string, Function> = {};
@@ -73,7 +73,7 @@ async function orchestratorHarness(config?: Config) {
     on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
     getAllTools: () => ["read", "bash", "edit", "ffgrep", "docs_lookup", "codemode", "orchestrator_plan", "orchestrator_review", "orchestrator_message", "teamwork_workflow", "orchestrator_step"].map((name) => ({ name, ...(name === "docs_lookup" ? { annotations: { readOnlyHint: true } } : {}), ...(name === "codemode" ? { reachesTools: () => "all" } : {}) })),
     getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: (message: any, options: any) => { state.sent.push({ content: message.content, deliverAs: options?.deliverAs, triggerTurn: options?.triggerTurn, display: message.display, details: message.details }); }, registerMessageRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, registerEntryRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, appendEntry: (type: string, data: unknown) => { state.entries.push({ type, data }); },
-    getSettings: () => ({}), getThinkingLevel: () => state.thinking, setThinkingLevel: (level: string) => { state.thinking = level; },
+    getSettings: () => settings, getThinkingLevel: () => state.thinking, setThinkingLevel: (level: string) => { state.thinking = level; },
   };
   orchestrator(pi as any);
   const make = (sessionId = `memory-${crypto.randomUUID()}`, dir = "") => ({ cwd: process.cwd(), hasUI: true, mode: config?.enabled ? "tui" : undefined, get model() { return state.model; },
@@ -891,6 +891,24 @@ test("/orchestrator approve guards against double execution and /orchestrator lo
     assert.match(h.state.notes.at(-1)!, /already executing/);
     await h.run("log 99999");
     assert.ok(h.state.notes.length > 0);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("/orchestrator log shows the executor's prompt as a [system] line, and log entry <id> shows it in full with the codemode description", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC }, { defaultTools: ["codemode"] });
+  try {
+    await h.plan();
+    await until(() => h.hung.started >= 1);
+    await h.run("log");
+    const line = /^#(\d+) \[pi\.system\] \[system\] sections: [^\n]*orchestrator_codemode[^\n]*; tools: [^\n]*\+codemode/m.exec(h.state.notes.at(-1)!);
+    assert.ok(line, h.state.notes.at(-1));
+    await h.run(`log entry ${line[1]}`);
+    const full = h.state.notes.at(-1)!;
+    assert.match(full, new RegExp(`^#${line[1]} \\[pi\\.system\\] `));
+    assert.match(full, /## tool codemode\n[^\n]*[\s\S]*api\(/);
+    assert.match(full, /Promise\.allSettled/);
+    await h.run("log entry 999999");
+    assert.match(h.state.notes.at(-1)!, /no entry 999999/);
   } finally { await h.run("off"); await h.close(); }
 });
 
