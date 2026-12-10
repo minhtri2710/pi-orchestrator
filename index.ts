@@ -14,6 +14,7 @@ import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-ar
 import { codemodeOf, configureWorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { parseModel, resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
+import { configureWorkerWarming, normalizeCacheWarmingSetting } from "@minhtri2710/pi-durable-shared/worker-warming";
 
 const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_message"];
 /** The tools that only make sense inside a plan; /orchestrator off takes them away again. */
@@ -127,6 +128,8 @@ class ModelsView implements Component {
 }
 
 export default function (pi: ExtensionAPI) {
+  // The session's cacheWarming setting decides how durable workers' prompt caches are kept warm; read at each use.
+  configureWorkerWarming(() => normalizeCacheWarmingSetting(pi.getSettings()?.cacheWarming));
   let plan: Plan | undefined;
   let enabled = false;
   let executionApproved = false;
