@@ -1013,3 +1013,37 @@ test("closing another session's runtime leaves the guards following the live ses
     assert.deepEqual(calls, [`opened ${HOST}`, `closed ${HOST}`]);
   } finally { (globalThis as Record<symbol, unknown>)[GUARDS_KEY] = guardsStub; await closeRuntime(stale); await closeRuntime(live); }
 });
+
+/** Makes every commit of the session's harness throw, as a full disk does, until the returned restore. */
+async function failSaves(h: { ctx: unknown }) {
+  const runtime = await getDurableRuntime(h.ctx as never, "pi-orchestrator");
+  const commit = runtime.harness.commit;
+  runtime.harness.commit = (async () => { throw new Error("disk full"); }) as typeof commit;
+  return () => { runtime.harness.commit = commit; };
+}
+
+test("an executor resumed by a review whose save failed is still watched: its stop hands the plan back", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    h.faux.setResponses([fauxAssistantMessage("I could not go on"), fauxAssistantMessage("stopped again")]);
+    await h.plan();
+    await until(() => h.state.sent.some((message) => /^\[plan review\] The executor stopped/.test(message.content)));
+    const restore = await failSaves(h);
+    await assert.rejects(h.review("resume"), /disk full/);
+    restore();
+    await until(() => h.state.sent.some((message) => /^\[plan review\] The executor stopped[\s\S]*stopped again/.test(message.content)));
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("a question whose save fails leaves the executor working, not waiting for an answer", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    await h.plan();
+    await until(() => h.hung.started === 1);
+    const restore = await failSaves(h);
+    await assert.rejects(step({ action: "ask", evidence: "which port?" }), /disk full/);
+    restore();
+    assert.match(h.state.widget![1], /^\S executor working/);
+    assert.equal(h.state.sent.some((message) => /^\[executor question\]/.test(message.content)), false);
+  } finally { await h.run("off"); await h.close(); }
+});
