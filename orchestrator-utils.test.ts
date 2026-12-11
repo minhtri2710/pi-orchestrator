@@ -4,7 +4,7 @@ import { lstatSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai/providers/model-schema";
-import { GOAL_COMPLETE, GOAL_MAX_ROUNDS, goalAuditPrompt, goalMarked, goalRules, grillMePrompt, lastAssistantText, advancePlan, blockedTool, phaseOf, runsDirect, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, resumePlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
+import { GOAL_COMPLETE, GOAL_MAX_ROUNDS, goalAuditPrompt, goalMarked, goalRules, grillMePrompt, lastAssistantText, advancePlan, blockedTool, phaseNote, phaseOf, runsDirect, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, resumePlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
 
 function fixture(): import("./orchestrator-utils.ts").Plan {
   return { id: "p1", goal: "change", approved: true, phase: "execute" as const, createdAt: "now", steps: [
@@ -179,6 +179,14 @@ test("blockedTool keeps PLAN read-only, blocks the planner while an executor run
   for (const name of ["edit", "write"]) assert.match(blockedTool("plan", name)!, /PLAN phase[\s\S]*orchestrator_plan/);
   for (const name of ["edit", "write"]) assert.equal(blockedTool("direct", name), undefined);
   for (const kind of ["plan", "execute", "direct", "review"] as const) for (const name of ["read", "bash"]) assert.equal(blockedTool(kind, name), undefined);
+});
+
+test("phaseNote frames plan steps as problems and orders the review by stakes", () => {
+  assert.match(phaseNote("plan"), /problem, not a recipe[\s\S]*observable outcome[\s\S]*starting area[\s\S]*proposal the executor weighs/);
+  const review = phaseNote("review");
+  assert.match(review, /\(1\) the result solves the user's original problem[\s\S]*\(2\) neither the plan's framing nor the executor's route drifted[\s\S]*\(3\) real bugs/);
+  assert.match(review, /edge case as a risk note[\s\S]*instead of starting another fix loop/);
+  assert.match(review, /orchestrator_review\(resume\) with a note: the executor keeps its context/);
 });
 
 test("a plan runs directly when there is no executor role or it is the session's own model and thinking level", () => {

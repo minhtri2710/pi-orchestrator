@@ -147,8 +147,12 @@ test("executorEvidence lists the newest bash commands with exit status, written 
   assert.equal(await executorEvidence({ harness: { conversation: async () => undefined } } as any, { conversationId: 1, submissionId: 1 }), "");
 });
 
-test("executor instructions forbid weakening tests, ask for a replan after a second failure, and ask for cited lines and commands", () => {
+test("executor instructions give it the problem, forbid weakening tests, ask for a replan after a second failure, and ask for cited lines and commands", () => {
   const text = executorInstructions(process.cwd());
+  assert.match(text, /You own each step's problem[\s\S]*simplest reversible route/);
+  assert.match(text, /files are a starting area, not a fence[\s\S]*each file you changed outside them/);
+  assert.match(text, /read its output and change the approach; never rerun it unchanged/);
+  assert.match(text, /say plainly which premise is wrong/);
   assert.match(text, /Never weaken, skip, comment out or delete a test or its assertions/);
   assert.match(text, /fails twice on one step[\s\S]*orchestrator_step\(replan\)/);
   assert.match(text, /1-based line numbers/);
