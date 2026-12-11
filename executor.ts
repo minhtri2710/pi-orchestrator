@@ -47,6 +47,9 @@ export const stepTool = defineTool({
 export const codemodeSection = codemodeSectionFor("orchestrator_codemode");
 const StepTools = defineExtension({ name: "orchestrator-step", tools: [stepTool], sections: [codemodeSection] });
 
+/** The session whose harness the guards follow for HOST: only its close stops that watch, not a stale load's close of another session. */
+const guarded = processState("pi-orchestrator.guarded", () => ({ holder: undefined as string | undefined }));
+
 /** Opens the session's runtime with the executor's tools installed; every caller uses this, since the settings apply when the runtime is created. */
 export async function openRuntime(ctx: ExtensionContext): Promise<DurableRuntime> {
   holdWorkerMcp(sessionHolder("pi-orchestrator", ctx)); holdWorkerCodemode(sessionHolder("pi-orchestrator", ctx));
@@ -55,14 +58,21 @@ export async function openRuntime(ctx: ExtensionContext): Promise<DurableRuntime
     const extensions = [await workerCodingTools(), SearchTools, ...mcp, workerCodemode(), StepTools, ...(guards()?.extensions(HOST) ?? [])] as Extension<ToolRegistration>[];
     const runtime = await getDurableRuntime(ctx, "pi-orchestrator", extensions, { afterFailedRun: "continue" });
     if (!isOpen(ctx, "pi-orchestrator", runtime)) throw new Error("Durable orchestrator runtime closed");
-    // Every call: an instance of pi-guards started by /reload knows no harness until told, and the same one is a no-op.
-    guards()?.opened(HOST, runtime.harness, defineSignal);
     return runtime;
   } catch (error) { await releaseWorkerMcp(sessionHolder("pi-orchestrator", ctx)); await releaseWorkerCodemode(sessionHolder("pi-orchestrator", ctx)); throw error; }
 }
 
+/**
+ * Points pi-guards at the session's runtime; called by the load that made it the live one, never by a stale load. Every
+ * load: an instance of pi-guards started by /reload knows no harness until told, and telling the same one is a no-op.
+ */
+export function guardRuntime(ctx: ExtensionContext, runtime: DurableRuntime) {
+  guards()?.opened(HOST, runtime.harness, defineSignal);
+  guarded.holder = sessionHolder("pi-orchestrator", ctx);
+}
+
 export async function closeRuntime(ctx: ExtensionContext) {
-  guards()?.closed(HOST);
+  if (guarded.holder === sessionHolder("pi-orchestrator", ctx)) { guarded.holder = undefined; guards()?.closed(HOST); }
   await closeDurableRuntime(ctx, "pi-orchestrator");
   await releaseWorkerMcp(sessionHolder("pi-orchestrator", ctx)); await releaseWorkerCodemode(sessionHolder("pi-orchestrator", ctx));
 }

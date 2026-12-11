@@ -985,3 +985,18 @@ test("the executor codemode section renders its hint only when the request offer
   assert.match(String(section.render(input("read", "codemode"))), /Promise\.allSettled/);
   assert.equal(section.render(input("read")), undefined);
 });
+test("closing another session's runtime leaves the guards following the live session's harness", async () => {
+  const { openRuntime, guardRuntime, closeRuntime, HOST } = await import("./executor.ts");
+  const calls: string[] = [];
+  (globalThis as Record<symbol, unknown>)[GUARDS_KEY] = { ...guardsStub, opened: (host: string) => calls.push(`opened ${host}`), closed: (host: string) => calls.push(`closed ${host}`) };
+  const stale = context(`memory-${crypto.randomUUID()}`), live = context(`memory-${crypto.randomUUID()}`);
+  try {
+    await openRuntime(stale);
+    guardRuntime(live, await openRuntime(live));
+    assert.deepEqual(calls, [`opened ${HOST}`], "opening a runtime does not point the guards at it; the live load does");
+    await closeRuntime(stale);
+    assert.deepEqual(calls, [`opened ${HOST}`], "a stale close does not stop the live watch");
+    await closeRuntime(live);
+    assert.deepEqual(calls, [`opened ${HOST}`, `closed ${HOST}`]);
+  } finally { (globalThis as Record<symbol, unknown>)[GUARDS_KEY] = guardsStub; await closeRuntime(stale); await closeRuntime(live); }
+});
