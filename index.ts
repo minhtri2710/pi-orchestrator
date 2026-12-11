@@ -6,7 +6,7 @@ import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
-import { advancePlan, applyRow, approvePlan, brief, hasOpenStep, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, rowValue, runsDirect, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
+import { advancePlan, applyRow, approvePlan, brief, goalAuditPrompt, goalMarked, goalRules, GOAL_MAX_ROUNDS, grillMePrompt, hasOpenStep, lastAssistantText, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, rowValue, runsDirect, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
 import { abortExecutor, closeRuntime, executorActivity, guardRuntime, executorEntry, executorEvidence, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { invalidateWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
@@ -157,6 +157,14 @@ export default function (pi: ExtensionAPI) {
   let watchCancel = withCancel(BACKGROUND_CONTEXT);
   /** Submissions whose end a watcher in this process is waiting for. */
   const watching = new Set<number>();
+  /**
+   * Goal mode: the goal set with /goal, the audit prompts sent for it, and whether the last run's reply marked it met.
+   * In memory only: it belongs to this session's live conversation, so a session switch, a reload or quitting ends it.
+   */
+  let goal: { task: string; rounds: number; marked: boolean } | undefined;
+  const GOAL_STATUS = "pi-orchestrator-goal";
+  const goalStatus = (ctx: ExtensionContext) => ctx.ui.setStatus(GOAL_STATUS, goal ? `goal · ${goal.rounds ? `audit ${goal.rounds}/${GOAL_MAX_ROUNDS} · ` : ""}${brief(goal.task, 40)}` : undefined);
+  const endGoal = (ctx: ExtensionContext, note?: string, level: "info" | "warning" = "info") => { if (!goal) return; goal = undefined; goalStatus(ctx); if (note) ctx.ui.notify(note, level); };
 
   function loadConfig(ctx: ExtensionContext) {
     try { config = readConfig(configFile()); configError = undefined; }
@@ -538,6 +546,8 @@ export default function (pi: ExtensionAPI) {
   }
   // A section, not a returned systemPrompt: that would force the whole prompt and override other extensions' sections. The section is the same in every phase; a change of phase is told once, in a message after the conversation so far, so the cached prefix is never rewritten.
   pi.on("before_agent_start", async (event, ctx) => {
+    // Its own section, present only while a goal is active: setting or ending a goal changes the prompt once.
+    if (goal) event.systemPromptOptions.sections.goal = goalRules(goal.task);
     try { await ensureInitialized(ctx, true); await starting; if (startupError !== undefined) throw startupError; } catch (error) { reportError(ctx, error); return; }
     if (!enabled) { announced = undefined; return; }
     event.systemPromptOptions.sections.orchestrator = MODE_GUIDANCE;
@@ -551,6 +561,22 @@ export default function (pi: ExtensionAPI) {
     if (!enabled) return;
     const reason = blockedTool(phaseOf(plan, executionApproved), event.toolName);
     return reason ? { block: true, reason } : undefined;
+  });
+  pi.on("agent_end", (event) => { if (goal) goal.marked = goalMarked(lastAssistantText(event.messages)); });
+  /**
+   * A run that settles with the goal not marked met gets an audit-and-continue prompt, up to GOAL_MAX_ROUNDS. An aborted
+   * run ends goal mode: the user stopped it. While a separate executor runs a plan, the planner's turns end by design and
+   * its review message starts the next one, so no prompt is sent then.
+   */
+  pi.on("agent_settled", (event, ctx) => {
+    if (!goal) return;
+    if (event.aborted) { endGoal(ctx, "Goal mode ended: the run was aborted.", "warning"); return; }
+    if (goal.marked) { endGoal(ctx, `Goal complete: ${brief(goal.task, 80)}`); return; }
+    if (enabled && phaseOf(plan, executionApproved) === "execute") return;
+    if (goal.rounds >= GOAL_MAX_ROUNDS) { endGoal(ctx, `Goal mode stopped after ${GOAL_MAX_ROUNDS} audits without GOAL_COMPLETE; set it again with /goal to go on.`, "warning"); return; }
+    goal.rounds++;
+    goalStatus(ctx);
+    pi.sendMessage({ customType: "pi-orchestrator", details: { title: `Goal audit ${goal.rounds}/${GOAL_MAX_ROUNDS}` }, content: goalAuditPrompt(goal.task, goal.rounds), display: true }, { deliverAs: "followUp", triggerTurn: true });
   });
   // A compaction may summarize the message that told the phase away, so the next turn tells it again.
   pi.on("session_compact", () => { announced = undefined; });
@@ -766,8 +792,35 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.notify("Usage: /orchestrator on|off|status|approve|log [limit] [before]|log entry <id>|models|executor|auto on|off|default on|off", "info");
     },
   });
+  pi.registerCommand("grill-me", {
+    description: "Align on a task's requirements first: the agent explores the code, then interviews you one question at a time",
+    handler: async (args) => { pi.sendUserMessage(grillMePrompt(args), { deliverAs: "followUp" }); },
+  });
+  pi.registerCommand("goal", {
+    description: "Goal mode: /goal <task> works until the goal is proven met (GOAL_COMPLETE), /goal status, /goal off",
+    getArgumentCompletions: (prefix) => {
+      const values = ["status", "off"];
+      const hits = values.filter((value) => value.startsWith(prefix));
+      return hits.length ? hits.map((value) => ({ value, label: value })) : null;
+    },
+    handler: async (args, ctx) => {
+      const task = args.trim();
+      if (!task || task === "status") {
+        ctx.ui.notify(goal ? plain(`Goal: ${goal.task}\nAudits sent: ${goal.rounds}/${GOAL_MAX_ROUNDS}`) : "No goal is active. Set one with /goal <task>.", "info");
+        return;
+      }
+      if (task === "off") {
+        if (!goal) { ctx.ui.notify("No goal is active.", "info"); return; }
+        endGoal(ctx, "Goal mode off.");
+        return;
+      }
+      goal = { task, rounds: 0, marked: false };
+      goalStatus(ctx);
+      pi.sendUserMessage(task, { deliverAs: "followUp" });
+    },
+  });
   pi.on("mcp_servers_change", () => { invalidateWorkerMcp(); });
   // A session switch or reload removes every extension footer; the next show installs it again.
-  pi.on("session_start", (_event, ctx) => { configureWorkerCodemode(codemodeOf(pi.getSettings() as never)); stopActivity(); repaint = undefined; announced = undefined; footerShown = false; fresh = false; startupError = undefined; watchCancel.cancel(); watchCancel = withCancel(BACKGROUND_CONTEXT); current = ctx; loadConfig(ctx); const gen = ++generation; initialized = false; initializing = undefined; runtime = undefined; starting = ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => { if (gen === generation) { startupError = error; reportError(ctx, error); } }); });
-  pi.on("session_shutdown", async (event, ctx) => { generation++; reloadedSession = event.reason === "reload" ? ctx.sessionManager.getSessionId() : undefined; stopActivity(); repaint = undefined; watchCancel.cancel(); watching.clear(); if (plan?.executor) setStepHandler(plan.executor.conversationId, undefined); current = undefined; if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {}); if (event.reason !== "reload") { activeRuntimeCtx = undefined; await closeRuntime(ctx); runtime = undefined; initialized = false; initializing = undefined; } });
+  pi.on("session_start", (_event, ctx) => { goal = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined); configureWorkerCodemode(codemodeOf(pi.getSettings() as never)); stopActivity(); repaint = undefined; announced = undefined; footerShown = false; fresh = false; startupError = undefined; watchCancel.cancel(); watchCancel = withCancel(BACKGROUND_CONTEXT); current = ctx; loadConfig(ctx); const gen = ++generation; initialized = false; initializing = undefined; runtime = undefined; starting = ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => { if (gen === generation) { startupError = error; reportError(ctx, error); } }); });
+  pi.on("session_shutdown", async (event, ctx) => { goal = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined); generation++; reloadedSession = event.reason === "reload" ? ctx.sessionManager.getSessionId() : undefined; stopActivity(); repaint = undefined; watchCancel.cancel(); watching.clear(); if (plan?.executor) setStepHandler(plan.executor.conversationId, undefined); current = undefined; if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {}); if (event.reason !== "reload") { activeRuntimeCtx = undefined; await closeRuntime(ctx); runtime = undefined; initialized = false; initializing = undefined; } });
 }

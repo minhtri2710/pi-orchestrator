@@ -4,7 +4,7 @@ import { lstatSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai/providers/model-schema";
-import { advancePlan, blockedTool, phaseOf, runsDirect, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, resumePlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
+import { GOAL_COMPLETE, GOAL_MAX_ROUNDS, goalAuditPrompt, goalMarked, goalRules, grillMePrompt, lastAssistantText, advancePlan, blockedTool, phaseOf, runsDirect, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, resumePlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
 
 function fixture(): import("./orchestrator-utils.ts").Plan {
   return { id: "p1", goal: "change", approved: true, phase: "execute" as const, createdAt: "now", steps: [
@@ -194,4 +194,36 @@ test("a plan runs directly when there is no executor role or it is the session's
   assert.equal(runsDirect({ model: "b/run", thinking: "off" }, { model: "a/own", thinking: "low" }, offToLow), false, "a clamp does not make another model direct");
   const plan = { ...fixture(), direct: true };
   assert.deepEqual([phaseOf(plan, true), phaseOf({ ...plan, direct: false }, true), phaseOf(plan, false)], ["direct", "execute", "plan"]);
+});
+
+test("goal mode: only a last line of GOAL_COMPLETE marks the goal met, read from the last assistant message", () => {
+  assert.equal(goalMarked("All deliverables have evidence.\n\nGOAL_COMPLETE\n"), true);
+  assert.equal(goalMarked("I will write GOAL_COMPLETE once the tests pass."), false);
+  assert.equal(goalMarked("GOAL_COMPLETE\nexcept the docs"), false);
+  assert.equal(goalMarked(""), false);
+  const messages = [
+    { role: "assistant", content: [{ type: "text", text: "done\nGOAL_COMPLETE" }] },
+    { role: "toolResult", content: [{ type: "text", text: "GOAL_COMPLETE" }] },
+    { role: "assistant", content: [{ type: "toolCall", name: "bash" }, { type: "text", text: "still " }, { type: "text", text: "working" }] },
+  ];
+  assert.equal(lastAssistantText(messages), "still working", "the newest assistant message, its text parts only");
+  assert.equal(lastAssistantText([{ role: "user", content: "x" }]), "");
+});
+
+test("goal rules and audit prompts carry the goal, the evidence demand and the marker; /grill-me explores before it asks", () => {
+  const rules = goalRules("ship the parser");
+  assert.match(rules, /ship the parser/);
+  assert.match(rules, /evidence/);
+  assert.match(rules, new RegExp(`end your reply with ${GOAL_COMPLETE} alone on its last line`));
+  const audit = goalAuditPrompt("ship the parser", 3);
+  assert.match(audit, new RegExp(`^\\[goal audit 3/${GOAL_MAX_ROUNDS}\\]`));
+  assert.match(audit, /each deliverable/);
+  assert.match(audit, new RegExp(GOAL_COMPLETE));
+  const grill = grillMePrompt("  add rate limits  ");
+  assert.match(grill, /The task: add rate limits\n/);
+  assert.match(grill, /Explore the codebase first/);
+  assert.match(grill, /one question at a time/);
+  assert.match(grill, /recommended option/);
+  assert.match(grill, /Do not edit files/);
+  assert.match(grillMePrompt(), /ask me for it first/, "with no task it asks for one");
 });

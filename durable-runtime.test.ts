@@ -67,19 +67,19 @@ async function orchestratorHarness(config?: Config, settings: object = {}) {
   faux.setResponses(Array.from({ length: 8 }, () => hang) as never);
   const models: Record<string, any> = { "s/own": { provider: "s", id: "own", reasoning: true }, "b/run": faux.getModel() };
   const renderers: Record<string, Function> = {};
-  const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; triggerTurn?: boolean; display?: boolean; details?: any }[], widget: undefined as string[] | undefined, thinking: "medium", confirm: async () => true };
+  const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; triggerTurn?: boolean; display?: boolean; details?: any }[], widget: undefined as string[] | undefined, thinking: "medium", confirm: async () => true, userSent: [] as { text: string; deliverAs?: string }[], statuses: {} as Record<string, string | undefined> };
   let active = ["read", "bash", "edit", "ffgrep", "docs_lookup"];
   const pi = {
     on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
     getAllTools: () => ["read", "bash", "edit", "ffgrep", "docs_lookup", "codemode", "orchestrator_plan", "orchestrator_review", "orchestrator_message", "teamwork_workflow", "orchestrator_step"].map((name) => ({ name, ...(name === "docs_lookup" ? { annotations: { readOnlyHint: true } } : {}), ...(name === "codemode" ? { reachesTools: () => "all" } : {}) })),
-    getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: (message: any, options: any) => { state.sent.push({ content: message.content, deliverAs: options?.deliverAs, triggerTurn: options?.triggerTurn, display: message.display, details: message.details }); }, registerMessageRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, registerEntryRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, appendEntry: (type: string, data: unknown) => { state.entries.push({ type, data }); },
+    getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: (message: any, options: any) => { state.sent.push({ content: message.content, deliverAs: options?.deliverAs, triggerTurn: options?.triggerTurn, display: message.display, details: message.details }); }, sendUserMessage: (text: string, options: any) => { state.userSent.push({ text, deliverAs: options?.deliverAs }); }, registerMessageRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, registerEntryRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, appendEntry: (type: string, data: unknown) => { state.entries.push({ type, data }); },
     getSettings: () => settings, getThinkingLevel: () => state.thinking, setThinkingLevel: (level: string) => { state.thinking = level; },
   };
   orchestrator(pi as any);
   const make = (sessionId = `memory-${crypto.randomUUID()}`, dir = "") => ({ cwd: process.cwd(), hasUI: true, mode: config?.enabled ? "tui" : undefined, get model() { return state.model; },
     sessionManager: { getSessionId: () => sessionId, getSessionDir: () => dir },
         modelRegistry: { getAll: () => [faux.getModel()], getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple, find: (provider: string, id: string) => models[`${provider}/${id}`] },
-    ui: { notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: () => {}, setWidget: (_key: string, widget: any) => { if (typeof widget !== "function") { state.widget = widget; return; } const paint = () => { state.widget = component.render(200); }; const component = widget({ requestRender: paint }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }); paint(); }, setFooter: () => {} } }) as any;
+    ui: { notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: (key: string, text?: string) => { state.statuses[key] = text; }, setWidget: (_key: string, widget: any) => { if (typeof widget !== "function") { state.widget = widget; return; } const paint = () => { state.widget = component.render(200); }; const component = widget({ requestRender: paint }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }); paint(); }, setFooter: () => {} } }) as any;
   const ctx = make();
   const run = (command: string, c = ctx) => commands.orchestrator.handler(command, c);
   const plan = (c = ctx) => tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }] }, undefined, undefined, c);
@@ -98,7 +98,7 @@ async function orchestratorHarness(config?: Config, settings: object = {}) {
   const shutdown = async (reason: string, c = ctx) => { await handlers.session_shutdown({ reason }, c); };
   const close = async () => { await shutdown("quit", ctx); };
   await start();
-  return { faux, hung, hang, state, ctx, make, run, plan, review, blocked, modeOn, start, shutdown, close, tools, handlers, renderers, active: () => active, setActive: (names: string[]) => { active = names; } };
+  return { commandsGoal: (args: string, c = ctx) => commands.goal.handler(args, c), commandsGrill: (args: string, c = ctx) => commands["grill-me"].handler(args, c), faux, hung, hang, state, ctx, make, run, plan, review, blocked, modeOn, start, shutdown, close, tools, handlers, renderers, active: () => active, setActive: (names: string[]) => { active = names; } };
 }
 
 /** What the orchestrator adds before a request: its prompt section, and the message that names the phase when it changed. */
@@ -1047,3 +1047,82 @@ test("a question whose save fails leaves the executor working, not waiting for a
     assert.equal(h.state.sent.some((message) => /^\[executor question\]/.test(message.content)), false);
   } finally { await h.run("off"); await h.close(); }
 });
+
+
+test("goal mode sends the task, adds its rules, audits each run that settles unmarked, and ends on the marker, an abort, /goal off or a session switch", async () => {
+  const h = await orchestratorHarness();
+  const goal = (args: string, c = h.ctx) => h.commandsGoal(args, c);
+  const settle = async (text: string, aborted = false, c = h.ctx) => {
+    await h.handlers.agent_end({ messages: [{ role: "assistant", content: [{ type: "text", text }] }] }, c);
+    await h.handlers.agent_settled({ aborted }, c);
+  };
+  const audits = () => h.state.sent.filter((message) => /^\[goal audit/.test(message.content));
+  const section = async (c = h.ctx) => { const event = { systemPromptOptions: { sections: {} as Record<string, string> } }; await h.handlers.before_agent_start(event, c); return event.systemPromptOptions.sections.goal; };
+  try {
+    await goal("status");
+    assert.match(h.state.notes.at(-1)!, /No goal is active/);
+    assert.equal(await section(), undefined);
+    await goal("make the parser pass its tests");
+    assert.deepEqual(h.state.userSent, [{ text: "make the parser pass its tests", deliverAs: "followUp" }]);
+    assert.match(h.state.statuses["pi-orchestrator-goal"]!, /^goal · make the parser/);
+    assert.match((await section())!, /make the parser pass its tests[\s\S]*GOAL_COMPLETE/);
+    // A reply without the marker: one audit, sent as a follow-up that starts a turn.
+    await settle("I changed the lexer.");
+    assert.equal(audits().length, 1);
+    assert.deepEqual([audits()[0].deliverAs, audits()[0].triggerTurn], ["followUp", true]);
+    assert.match(audits()[0].content, /\[goal audit 1\/20\][\s\S]*make the parser pass its tests/);
+    assert.match(h.state.statuses["pi-orchestrator-goal"]!, /audit 1\/20/);
+    await goal("status");
+    assert.match(h.state.notes.at(-1)!, /Audits sent: 1\/20/);
+    // The marker on the last line ends it: no more audits, the rules leave the prompt.
+    await settle("Evidence: npm test exit 0\nGOAL_COMPLETE");
+    assert.equal(audits().length, 1);
+    assert.match(h.state.notes.at(-1)!, /^Goal complete/);
+    assert.equal(h.state.statuses["pi-orchestrator-goal"], undefined);
+    assert.equal(await section(), undefined);
+    await settle("anything");
+    assert.equal(audits().length, 1, "no goal, no audit");
+
+    // An abort ends it without an audit.
+    await goal("second goal");
+    await settle("partial", true);
+    assert.equal(audits().length, 1);
+    assert.match(h.state.notes.at(-1)!, /aborted/);
+    await goal("status");
+    assert.match(h.state.notes.at(-1)!, /No goal is active/);
+
+    // /goal off ends it.
+    await goal("third goal");
+    await goal("off");
+    await settle("partial");
+    assert.equal(audits().length, 1);
+    assert.equal(await section(), undefined);
+
+    // A session switch ends it.
+    await goal("fourth goal");
+    const other = h.make();
+    await h.start(other);
+    await settle("partial", false, other);
+    assert.equal(audits().length, 1);
+    assert.equal(await section(other), undefined);
+
+    // At most GOAL_MAX_ROUNDS audits, then goal mode stops on its own.
+    await goal("endless", other);
+    for (let i = 0; i < 21; i++) await settle("not yet", false, other);
+    assert.equal(audits().length, 21);
+    assert.match(h.state.notes.at(-1)!, /stopped after 20 audits/);
+  } finally { await h.close(); }
+});
+
+test("/grill-me sends the alignment prompt as the user's message, with or without a task", async () => {
+  const h = await orchestratorHarness();
+  try {
+    await h.commandsGrill("add rate limits to the API");
+    await h.commandsGrill("");
+    assert.equal(h.state.userSent.length, 2);
+    assert.match(h.state.userSent[0].text, /^\[grill-me\][\s\S]*The task: add rate limits to the API[\s\S]*one question at a time/);
+    assert.match(h.state.userSent[1].text, /ask me for it first/);
+    assert.equal(h.state.userSent[0].deliverAs, "followUp");
+  } finally { await h.close(); }
+});
+
