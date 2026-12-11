@@ -15,6 +15,7 @@ import { codemodeOf, configureWorkerCodemode } from "@minhtri2710/pi-durable-sha
 import { parseModel, resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { configureWorkerWarming, normalizeCacheWarmingSetting } from "@minhtri2710/pi-durable-shared/worker-warming";
+import { gitDiff, openReviewPane, reviewNotesMessage } from "./pane.ts";
 
 const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_message"];
 /** The tools that only make sense inside a plan; /orchestrator off takes them away again. */
@@ -162,6 +163,8 @@ export default function (pi: ExtensionAPI) {
    * In memory only: it belongs to this session's live conversation, so a session switch, a reload or quitting ends it.
    */
   let goal: { task: string; rounds: number; marked: boolean } | undefined;
+  /** The user's /orchestrator review notes on the current plan, by step id: kept while the pane closes and opens again, dropped with the plan or once sent. */
+  let reviewNotes: { planId: string; notes: Map<string, string> } | undefined;
   const GOAL_STATUS = "pi-orchestrator-goal";
   const goalStatus = (ctx: ExtensionContext) => ctx.ui.setStatus(GOAL_STATUS, goal ? `goal · ${goal.rounds ? `audit ${goal.rounds}/${GOAL_MAX_ROUNDS} · ` : ""}${brief(goal.task, 40)}` : undefined);
   const endGoal = (ctx: ExtensionContext, note?: string, level: "info" | "warning" = "info") => { if (!goal) return; goal = undefined; goalStatus(ctx); if (note) ctx.ui.notify(note, level); };
@@ -695,7 +698,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand("orchestrator", {
     description: "Plan, approve, execute, review, or disable orchestrator mode",
     getArgumentCompletions: (prefix) => {
-      const values = ["on", "off", "status", "approve", "log", "models", "executor", "auto on", "auto off", "default on", "default off"];
+      const values = ["on", "off", "status", "review", "approve", "log", "models", "executor", "auto on", "auto off", "default on", "default off"];
       const hits = values.filter((value) => value.startsWith(prefix));
       return hits.length ? [...hits, ...values.filter((value) => !value.startsWith(prefix))].map((value) => ({ value, label: value })) : null;
     },
@@ -713,6 +716,28 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       if (action === "off") { await setEnabled(false, ctx); ctx.ui.notify("Orchestrator disabled.", "info"); return; }
+      if (action === "review") {
+        if (!plan || !enabled) { ctx.ui.notify("There is no plan to review.", "info"); return; }
+        if (ctx.mode !== "tui") { ctx.ui.notify("/orchestrator review needs the interactive TUI; use /orchestrator status and /orchestrator approve.", "warning"); return; }
+        const shown = plan, text = planText(shown);
+        if (reviewNotes?.planId !== shown.id) reviewNotes = { planId: shown.id, notes: new Map() };
+        const notes = reviewNotes.notes;
+        const choice = await openReviewPane(ctx, { plan: structuredClone(shown), status: planStatus(), canApprove: !executionApproved && hasOpenStep(shown) && shown.phase !== "complete", notes, diff: () => gitDiff((command, args, options) => pi.exec(command, args, options), ctx.cwd) });
+        if (choice === "send") {
+          const message = reviewNotesMessage(shown, notes);
+          if (!message) return;
+          if (plan !== shown || !enabled) { ctx.ui.notify("The plan changed while the review was open; its notes were kept for it but not sent.", "warning"); return; }
+          reviewMessage(`Plan review notes · ${planLine(shown)}`, message);
+          reviewNotes = undefined;
+          ctx.ui.notify(`Sent ${notes.size} step note${notes.size === 1 ? "" : "s"} to the planner.`, "info");
+          return;
+        }
+        if (choice !== "approve") return;
+        // Approves only the plan the user reviewed, as /orchestrator approve does.
+        if (plan !== shown || !enabled || executionApproved || planText(shown) !== text || !hasOpenStep(shown)) { ctx.ui.notify("The plan changed while the review was open; review it and approve again.", "warning"); return; }
+        await startExecution(ctx, shown, true);
+        return;
+      }
       if (action === "approve") {
         if (!plan || !enabled) { ctx.ui.notify("Enable orchestrator mode and create a plan first.", "warning"); return; }
         if (executionApproved) { ctx.ui.notify("Plan is already executing.", "info"); return; }
@@ -789,7 +814,7 @@ export default function (pi: ExtensionAPI) {
       }
       if (action === "on" && enabled) { ctx.ui.notify("Plan mode is already enabled; nothing changed.", "info"); return; }
       if (action === "on") { await setEnabled(true, ctx); ctx.ui.notify(config.autoApprove ? "Plan mode enabled. Record a plan with orchestrator_plan; it then runs at once." : "Plan mode enabled. Create a plan, inspect it, then use /orchestrator approve.", "info"); return; }
-      ctx.ui.notify("Usage: /orchestrator on|off|status|approve|log [limit] [before]|log entry <id>|models|executor|auto on|off|default on|off", "info");
+      ctx.ui.notify("Usage: /orchestrator on|off|status|review|approve|log [limit] [before]|log entry <id>|models|executor|auto on|off|default on|off", "info");
     },
   });
   pi.registerCommand("grill-me", {

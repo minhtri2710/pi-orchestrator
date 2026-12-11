@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initTheme } from "@earendil-works/pi-coding-agent";
+import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { writeConfig, type Config } from "./orchestrator-utils.ts";
 import { executorActivity, executorEvidence, executorInstructions, stepHandlers, type StepCall } from "./executor.ts";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
@@ -67,7 +68,7 @@ async function orchestratorHarness(config?: Config, settings: object = {}) {
   faux.setResponses(Array.from({ length: 8 }, () => hang) as never);
   const models: Record<string, any> = { "s/own": { provider: "s", id: "own", reasoning: true }, "b/run": faux.getModel() };
   const renderers: Record<string, Function> = {};
-  const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; triggerTurn?: boolean; display?: boolean; details?: any }[], widget: undefined as string[] | undefined, thinking: "medium", confirm: async () => true, userSent: [] as { text: string; deliverAs?: string }[], statuses: {} as Record<string, string | undefined> };
+  const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; triggerTurn?: boolean; display?: boolean; details?: any }[], widget: undefined as string[] | undefined, thinking: "medium", confirm: async () => true, pane: undefined as undefined | ((component: any, done: (value: unknown) => void) => Promise<void> | void), userSent: [] as { text: string; deliverAs?: string }[], statuses: {} as Record<string, string | undefined> };
   let active = ["read", "bash", "edit", "ffgrep", "docs_lookup"];
   const pi = {
     on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
@@ -79,7 +80,7 @@ async function orchestratorHarness(config?: Config, settings: object = {}) {
   const make = (sessionId = `memory-${crypto.randomUUID()}`, dir = "") => ({ cwd: process.cwd(), hasUI: true, mode: config?.enabled ? "tui" : undefined, get model() { return state.model; },
     sessionManager: { getSessionId: () => sessionId, getSessionDir: () => dir },
         modelRegistry: { getAll: () => [faux.getModel()], getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple, find: (provider: string, id: string) => models[`${provider}/${id}`] },
-    ui: { notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: (key: string, text?: string) => { state.statuses[key] = text; }, setWidget: (_key: string, widget: any) => { if (typeof widget !== "function") { state.widget = widget; return; } const paint = () => { state.widget = component.render(200); }; const component = widget({ requestRender: paint }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }); paint(); }, setFooter: () => {} } }) as any;
+    ui: { custom: (factory: Function) => new Promise((resolve) => { const component = factory({ terminal: { rows: 40 }, requestRender: () => {} }, { fg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), resolve); void Promise.resolve(state.pane?.(component, resolve)); }), notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: (key: string, text?: string) => { state.statuses[key] = text; }, setWidget: (_key: string, widget: any) => { if (typeof widget !== "function") { state.widget = widget; return; } const paint = () => { state.widget = component.render(200); }; const component = widget({ requestRender: paint }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }); paint(); }, setFooter: () => {} } }) as any;
   const ctx = make();
   const run = (command: string, c = ctx) => commands.orchestrator.handler(command, c);
   const plan = (c = ctx) => tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }] }, undefined, undefined, c);
@@ -1126,3 +1127,36 @@ test("/grill-me sends the alignment prompt as the user's message, with or withou
   } finally { await h.close(); }
 });
 
+test("/orchestrator review approves the plan the user reviewed, sends step notes to the planner, and keeps notes across openings", async () => {
+  const h = await orchestratorHarness({ autoApprove: false, executor: EXEC });
+  const tui = { ...h.ctx, mode: "tui" };
+  try {
+    await h.run("review", tui);
+    assert.match(h.state.notes.at(-1)!, /no plan to review/);
+    await h.plan(tui);
+    await h.run("review", h.ctx);
+    assert.match(h.state.notes.at(-1)!, /needs the interactive TUI/);
+    // A note typed in one opening is still there in the next, then sent.
+    h.state.pane = (pane) => { pane.handleInput("n"); for (const ch of "check edge cases") pane.handleInput(ch); pane.handleInput("\r"); pane.handleInput("\x1b"); };
+    await h.run("review", tui);
+    h.state.pane = (pane) => { assert.match(pane.render(120).join("\n"), /one: do ✎/); pane.handleInput("s"); };
+    await h.run("review", tui);
+    const sent = h.state.sent.at(-1)!;
+    assert.match(sent.content, /^\[plan review notes\][\s\S]*- one \[pending\]: check edge cases/);
+    assert.deepEqual([sent.deliverAs, sent.triggerTurn, sent.details?.title], ["followUp", true, "Plan review notes · 0/1 done"]);
+    assert.match(h.state.notes.at(-1)!, /Sent 1 step note to the planner/);
+    h.state.pane = (pane) => { assert.doesNotMatch(pane.render(120).join("\n"), /✎/, "sent notes are cleared"); pane.handleInput("\x1b"); };
+    await h.run("review", tui);
+    // A plan replaced while the pane is open is not approved.
+    h.state.pane = async (pane) => { await h.plan(tui); pane.handleInput("a"); pane.handleInput("y"); };
+    await h.run("review", tui);
+    assert.match(h.state.notes.at(-1)!, /plan changed while the review was open/);
+    assert.equal(await h.blocked(), true);
+    // a, y approves and runs it.
+    h.state.pane = (pane) => { pane.handleInput("a"); pane.handleInput("y"); };
+    await h.run("review", tui);
+    assert.equal(await h.blocked(), false);
+    h.state.pane = (pane) => { assert.doesNotMatch(pane.render(120).join("\n"), /a approve/, "an executing plan cannot be approved again"); pane.handleInput("\x1b"); };
+    await h.run("review", tui);
+  } finally { h.state.pane = undefined; await h.run("off"); await h.close(); }
+});

@@ -9,7 +9,7 @@ cd ~/Work/pi-extension/pi-orchestrator && npm install --legacy-peer-deps
 pi install ~/Work/pi-extension/pi-orchestrator
 ```
 
-Pi's local package installer does not install npm dependencies; run `npm install --legacy-peer-deps` in the package directory first. Ask the model to use `orchestrator_plan` with a goal, ordered steps, files, verification commands, and replan conditions. With auto-approval on it runs at once; otherwise review it with `/orchestrator status`, then run `/orchestrator approve`. The executor marks each step done with verification evidence; the planner reviews the result. `/orchestrator on|off|status|log|models|approve|executor|auto on|off|default on|off` controls the mode.
+Pi's local package installer does not install npm dependencies; run `npm install --legacy-peer-deps` in the package directory first. Ask the model to use `orchestrator_plan` with a goal, ordered steps, files, verification commands, and replan conditions. With auto-approval on it runs at once; otherwise review it with `/orchestrator status`, then run `/orchestrator approve`. The executor marks each step done with verification evidence; the planner reviews the result. `/orchestrator on|off|status|review|log|models|approve|executor|auto on|off|default on|off` controls the mode.
 
 ## Config
 
@@ -42,6 +42,10 @@ A replan, `/orchestrator off`, finish or a new plan stops the executor. Without 
 The review the planner receives, after the last step or when the executor stops early, ends with **What the executor ran**: the newest fourteen `bash` commands with their exit status, the files it edited or wrote, and the same calls inside code mode scripts, read from the executor's conversation rather than from what it reported, one sanitized line each and at most 3000 characters. The planner checks the executor's evidence against it. While the executor works, the row under the checklist header shows its newest tool call and how long ago its last entry landed, on one line cut to the screen's width.
 
 The executor is told never to weaken, skip, comment out or delete a test or its assertions to pass a verification, to call `orchestrator_step(replan)` when the same verification command fails twice on one step or an API or assumption the plan relies on turns out different, and to cite files as repo-relative paths with 1-based line numbers and name the commands it ran with their exit status.
+
+## Review pane
+
+In interactive Pi, `/orchestrator review` opens the current plan in an overlay: its steps in a list (`✓` done, `●` running, `○` pending, `✎` with a note) and the selected step's task, files, verify checks, replan conditions and note below. `d` switches between the step and the working tree's `git diff` (the stat, untracked files, then the patch; cut at 2 MB). `n` edits the selected step's note inline: Enter saves it, an empty note removes it, Esc discards the edit. `a` then `y` approves the plan and runs it, as `/orchestrator approve` does; it is offered only while the plan waits for approval. `s` sends the notes to the planner as one `[plan review notes]` message, in step order, and clears them. Notes belong to the plan: they are kept when the pane closes and opens again, and dropped with a new plan. A plan that changed while the pane was open is neither approved nor sent its notes. Outside the TUI, use `/orchestrator status` and `/orchestrator approve`.
 
 ## /grill-me and /goal
 
