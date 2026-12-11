@@ -1160,3 +1160,15 @@ test("/orchestrator review approves the plan the user reviewed, sends step notes
     await h.run("review", tui);
   } finally { h.state.pane = undefined; await h.run("off"); await h.close(); }
 });
+
+test("closing the runtime gives back the worker MCP and codemode claims after the close settles, even when it fails", async () => {
+  const { openRuntime, closeRuntime } = await import("./executor.ts");
+  const ctx = context(`memory-${crypto.randomUUID()}`), holder = `pi-orchestrator:${ctx.sessionManager.getSessionId()}`;
+  const held = () => ["pi-worker-mcp", "pi-worker-codemode"].map((key) => [...((globalThis as any)[Symbol.for(key)]?.holders ?? [])].includes(holder));
+  const runtime = await openRuntime(ctx), close = runtime.harness.close.bind(runtime.harness);
+  let heldWhileClosing: boolean[] | undefined;
+  runtime.harness.close = async (context: any) => { await new Promise((resolve) => setTimeout(resolve, 20)); heldWhileClosing = held(); await close(context); throw new Error("close broke"); };
+  await assert.rejects(closeRuntime(ctx), /close broke/);
+  assert.deepEqual(heldWhileClosing, [true, true]);
+  assert.deepEqual(held(), [false, false]);
+});

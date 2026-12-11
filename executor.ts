@@ -73,8 +73,10 @@ export function guardRuntime(ctx: ExtensionContext, runtime: DurableRuntime) {
 
 export async function closeRuntime(ctx: ExtensionContext) {
   if (guarded.holder === sessionHolder("pi-orchestrator", ctx)) { guarded.holder = undefined; guards()?.closed(HOST); }
-  await closeDurableRuntime(ctx, "pi-orchestrator");
-  await releaseWorkerMcp(sessionHolder("pi-orchestrator", ctx)); await releaseWorkerCodemode(sessionHolder("pi-orchestrator", ctx));
+  // The runtime closes first: the executor's tools use the MCP connections and the sandbox until it has; a failed close still gives back the claims.
+  const [closed] = await Promise.allSettled([closeDurableRuntime(ctx, "pi-orchestrator")]);
+  const released = await Promise.allSettled([releaseWorkerMcp(sessionHolder("pi-orchestrator", ctx)), releaseWorkerCodemode(sessionHolder("pi-orchestrator", ctx))]);
+  for (const item of [closed, ...released]) if (item.status === "rejected") throw item.reason;
 }
 
 /** What the executor is told once, with the plan: its role and the rules that keep it to the running step. */
