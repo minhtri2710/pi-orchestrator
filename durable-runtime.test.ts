@@ -985,6 +985,19 @@ test("the executor codemode section renders its hint only when the request offer
   assert.match(String(section.render(input("read", "codemode"))), /Promise\.allSettled/);
   assert.equal(section.render(input("read")), undefined);
 });
+
+test("switching to a session with no saved state takes the previous session's orchestrator tools away", async () => {
+  const h = await orchestratorHarness({ autoApprove: false });
+  try {
+    await h.run("on");
+    assert.ok(h.active().includes("orchestrator_review"), "the mode is on in the first session");
+    const next = h.make();
+    await h.start(next);
+    assert.equal(await h.modeOn(next), false);
+    assert.deepEqual(h.active().filter((name) => name.startsWith("orchestrator_")), ["orchestrator_plan"]);
+  } finally { await h.shutdown("quit", h.make()); await h.close(); }
+});
+
 test("closing another session's runtime leaves the guards following the live session's harness", async () => {
   const { openRuntime, guardRuntime, closeRuntime, HOST } = await import("./executor.ts");
   const calls: string[] = [];

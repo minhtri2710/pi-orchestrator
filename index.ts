@@ -431,6 +431,8 @@ export default function (pi: ExtensionAPI) {
       executionApproved = false;
       initialized = true;
       fresh = true;
+      // The previous session's tools are still active: a session with no state has the mode off.
+      reconcileMode();
       showFooter(ctx);
       return;
     }
