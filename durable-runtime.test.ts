@@ -1163,6 +1163,13 @@ test("/orchestrator review approves the plan the user reviewed, sends step notes
     assert.match(h.state.notes.at(-1)!, /Sent 1 step note to the planner/);
     h.state.pane = (pane) => { assert.doesNotMatch(pane.render(120).join("\n"), /✎/, "sent notes are cleared"); pane.handleInput("\x1b"); };
     await h.run("review", tui);
+    // Unsent notes do not outlive the session: a restart of the same session shows the same plan without them.
+    h.state.pane = (pane) => { pane.handleInput("n"); for (const ch of "stale") pane.handleInput(ch); pane.handleInput("\r"); pane.handleInput("\x1b"); };
+    await h.run("review", tui);
+    await h.shutdown("reload", tui);
+    await h.start(tui);
+    h.state.pane = (pane) => { assert.match(pane.render(120).join("\n"), /one: do/); assert.doesNotMatch(pane.render(120).join("\n"), /✎/, "notes are cleared on a session start"); pane.handleInput("\x1b"); };
+    await h.run("review", tui);
     // A plan replaced while the pane is open is not approved.
     h.state.pane = async (pane) => { await h.plan(tui); pane.handleInput("a"); pane.handleInput("y"); };
     await h.run("review", tui);
