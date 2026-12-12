@@ -15,6 +15,7 @@ import { codemodeOf, configureWorkerCodemode } from "@minhtri2710/pi-durable-sha
 import { parseModel, resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { configureWorkerWarming, normalizeCacheWarmingSetting } from "@minhtri2710/pi-durable-shared/worker-warming";
+import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
 import { gitDiff, openReviewPane, reviewNotesMessage } from "./pane.ts";
 
 const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_message"];
@@ -605,7 +606,7 @@ export default function (pi: ExtensionAPI) {
   });
   pi.registerTool({
     name: "orchestrator_plan", label: "Orchestrator Plan", description: "Record a concrete plan; while plan mode is on, every change to files, even a small one, goes through it. Frame each step as a problem with an observable outcome, not a recipe. With auto-approval on (the default), it is approved at once and runs; with it off, the user must approve it through /orchestrator approve first. It runs on a separate executor when an executor role on another model or thinking level is configured, and otherwise directly in this session, which then executes each step itself and records it with orchestrator_step. Choose a separate executor's tools for this plan with executor.tools, for example read-only tools for a plan that only inspects.", parameters: PlanSchema, prepareArguments: parseJsonStringArguments(PlanSchema),
-    promptGuidelines: ["Choose orchestrator_plan for one change that needs a plan with verification, run by a single executor or by this session; for independent tasks whose results come back use teamwork_workflow, and for long-lived workers that coordinate on a board use swarm."],
+    promptGuidelines: [DELEGATION_ROUTING],
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_plan", (value) => recordedLine(value)),
     async execute(_id, params, _signal, _onUpdate, ctx) {
