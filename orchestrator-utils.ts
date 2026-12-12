@@ -200,13 +200,19 @@ export function applyRow(config: Config, row: ModelRow, value: string): Config {
 
 /** What an assistant writes, alone on its last line, when the goal of goal mode is met. */
 export const GOAL_COMPLETE = "GOAL_COMPLETE";
+/** What an assistant writes, alone on its last line, when only the user can unblock the goal: no audit follows until the user answers. */
+export const GOAL_BLOCKED = "GOAL_BLOCKED";
 /** Audit-and-continue prompts goal mode sends before it gives up: each costs a turn, and a goal that never converges must not run without end. */
 export const GOAL_MAX_ROUNDS = 20;
 /** Whether a reply marks the goal met: its last non-empty line is GOAL_COMPLETE, so a reply that only quotes the marker does not end the goal. */
 export function goalMarked(text: string): boolean {
-  const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
-  return lines.at(-1) === GOAL_COMPLETE;
+  return lastLine(text) === GOAL_COMPLETE;
 }
+/** Whether a reply waits on the user: its last non-empty line is GOAL_BLOCKED. */
+export function goalBlocked(text: string): boolean {
+  return lastLine(text) === GOAL_BLOCKED;
+}
+const lastLine = (text: string) => text.split("\n").map((line) => line.trim()).filter(Boolean).at(-1);
 /** The text of the last assistant message among a run's messages, or empty when it has none. */
 export function lastAssistantText(messages: readonly unknown[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -225,7 +231,7 @@ export function goalRules(task: string): string {
     "- Work toward the goal until it is met; do not stop at a plan, a partial result or a question the code can answer.",
     "- Before you claim the goal is met, list each deliverable the goal asks for and the concrete evidence that it exists and works: commands run with their exit status, files with line numbers, test results. A claim without evidence is not done.",
     `- Only when every deliverable has its evidence, end your reply with ${GOAL_COMPLETE} alone on its last line. Never write it otherwise; a reply that does not end with it is followed by an audit prompt.`,
-    "- If the goal cannot be met (a blocker only the user can lift, or it is unsafe), say so plainly and ask the user; do not write the marker.",
+    `- If the goal cannot be met without the user (a blocker only the user can lift, or it is unsafe), say so plainly, ask the user, and end your reply with ${GOAL_BLOCKED} alone on its last line: no audit follows until the user answers.`,
   ].join("\n");
 }
 /** The follow-up goal mode sends when a run settles without the goal marked met. */
@@ -233,7 +239,7 @@ export function goalAuditPrompt(task: string, round: number, max = GOAL_MAX_ROUN
   return [
     `[goal audit ${round}/${max}] The goal is not marked complete. Goal: ${brief(task, 200)}`,
     "Audit before you continue: list each deliverable of the goal and, for each, the concrete evidence that it is done (commands with exit status, files with line numbers), or what is still missing.",
-    `Then do the next missing piece of work. When every deliverable has evidence, end your reply with ${GOAL_COMPLETE} alone on its last line. If you are blocked on the user, say what you need and stop without the marker.`,
+    `Then do the next missing piece of work. When every deliverable has evidence, end your reply with ${GOAL_COMPLETE} alone on its last line. If you are blocked on the user, say what you need and end your reply with ${GOAL_BLOCKED} alone on its last line instead.`,
   ].join("\n");
 }
 /** The prompt /grill-me sends: explore first, then interview the user one question at a time before any edit. */

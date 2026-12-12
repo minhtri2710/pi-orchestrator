@@ -6,7 +6,7 @@ import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
-import { advancePlan, applyRow, approvePlan, brief, goalAuditPrompt, goalMarked, goalRules, GOAL_MAX_ROUNDS, grillMePrompt, hasOpenStep, lastAssistantText, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, rowValue, runsDirect, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
+import { advancePlan, applyRow, approvePlan, brief, goalAuditPrompt, goalBlocked, goalMarked, goalRules, GOAL_MAX_ROUNDS, grillMePrompt, hasOpenStep, lastAssistantText, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, rowValue, runsDirect, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
 import { abortExecutor, closeRuntime, executorActivity, guardRuntime, executorEntry, executorEvidence, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { invalidateWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
@@ -159,10 +159,11 @@ export default function (pi: ExtensionAPI) {
   /** Submissions whose end a watcher in this process is waiting for. */
   const watching = new Set<number>();
   /**
-   * Goal mode: the goal set with /goal, the audit prompts sent for it, and whether the last run's reply marked it met.
+   * Goal mode: the goal set with /goal, the audit prompts sent for it, and whether the last run's reply marked it met or
+   * blocked on the user.
    * In memory only: it belongs to this session's live conversation, so a session switch, a reload or quitting ends it.
    */
-  let goal: { task: string; rounds: number; marked: boolean } | undefined;
+  let goal: { task: string; rounds: number; marked: boolean; blocked: boolean } | undefined;
   /** The user's /orchestrator review notes on the current plan, by step id: kept while the pane closes and opens again, dropped with the plan or once sent. */
   let reviewNotes: { planId: string; notes: Map<string, string> } | undefined;
   const GOAL_STATUS = "pi-orchestrator-goal";
@@ -550,7 +551,8 @@ export default function (pi: ExtensionAPI) {
   // A section, not a returned systemPrompt: that would force the whole prompt and override other extensions' sections. The section is the same in every phase; a change of phase is told once, in a message after the conversation so far, so the cached prefix is never rewritten.
   pi.on("before_agent_start", async (event, ctx) => {
     // Its own section, present only while a goal is active: setting or ending a goal changes the prompt once.
-    if (goal) event.systemPromptOptions.sections.goal = goalRules(goal.task);
+    // A new run, the user's answer to a block included, starts unmarked: only its own reply can mark the goal met or blocked.
+    if (goal) { goal.marked = false; goal.blocked = false; event.systemPromptOptions.sections.goal = goalRules(goal.task); }
     try { await ensureInitialized(ctx, true); await starting; if (startupError !== undefined) throw startupError; } catch (error) { reportError(ctx, error); return; }
     if (!enabled) { announced = undefined; return; }
     event.systemPromptOptions.sections.orchestrator = MODE_GUIDANCE;
@@ -565,9 +567,10 @@ export default function (pi: ExtensionAPI) {
     const reason = blockedTool(phaseOf(plan, executionApproved), event.toolName);
     return reason ? { block: true, reason } : undefined;
   });
-  pi.on("agent_end", (event) => { if (goal) goal.marked = goalMarked(lastAssistantText(event.messages)); });
+  pi.on("agent_end", (event) => { if (!goal) return; const text = lastAssistantText(event.messages); goal.marked = goalMarked(text); goal.blocked = goalBlocked(text); });
   /**
-   * A run that settles with the goal not marked met gets an audit-and-continue prompt, up to GOAL_MAX_ROUNDS. An aborted
+   * A run that settles with the goal not marked met gets an audit-and-continue prompt, up to GOAL_MAX_ROUNDS; one marked
+   * blocked waits for the user, whose next message starts the next run. An aborted
    * run ends goal mode: the user stopped it. While a separate executor runs a plan, the planner's turns end by design and
    * its review message starts the next one, so no prompt is sent then.
    */
@@ -575,6 +578,7 @@ export default function (pi: ExtensionAPI) {
     if (!goal) return;
     if (event.aborted) { endGoal(ctx, "Goal mode ended: the run was aborted.", "warning"); return; }
     if (goal.marked) { endGoal(ctx, `Goal complete: ${brief(goal.task, 80)}`); return; }
+    if (goal.blocked) return;
     if (enabled && phaseOf(plan, executionApproved) === "execute") return;
     if (goal.rounds >= GOAL_MAX_ROUNDS) { endGoal(ctx, `Goal mode stopped after ${GOAL_MAX_ROUNDS} audits without GOAL_COMPLETE; set it again with /goal to go on.`, "warning"); return; }
     goal.rounds++;
@@ -839,7 +843,7 @@ export default function (pi: ExtensionAPI) {
         endGoal(ctx, "Goal mode off.");
         return;
       }
-      goal = { task, rounds: 0, marked: false };
+      goal = { task, rounds: 0, marked: false, blocked: false };
       goalStatus(ctx);
       pi.sendUserMessage(task, { deliverAs: "followUp" });
     },

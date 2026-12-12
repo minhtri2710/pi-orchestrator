@@ -1079,19 +1079,30 @@ test("goal mode sends the task, adds its rules, audits each run that settles unm
     assert.match(h.state.statuses["pi-orchestrator-goal"]!, /audit 1\/20/);
     await goal("status");
     assert.match(h.state.notes.at(-1)!, /Audits sent: 1\/20/);
+    // A reply blocked on the user sends no audit; the user's answer starts a run that is audited again.
+    await settle("Which database should I target?\nGOAL_BLOCKED");
+    assert.equal(audits().length, 1, "blocked on the user: no audit");
+    await section();
+    await settle("I changed the parser.");
+    assert.equal(audits().length, 2, "the run after the user's answer is audited");
+    // The next run starts unblocked: one that settles without a reply of its own is audited.
+    await settle("Which branch?\nGOAL_BLOCKED");
+    await section();
+    await h.handlers.agent_settled({ aborted: false }, h.ctx);
+    assert.equal(audits().length, 3, "the new run cleared the earlier block");
     // The marker on the last line ends it: no more audits, the rules leave the prompt.
     await settle("Evidence: npm test exit 0\nGOAL_COMPLETE");
-    assert.equal(audits().length, 1);
+    assert.equal(audits().length, 3);
     assert.match(h.state.notes.at(-1)!, /^Goal complete/);
     assert.equal(h.state.statuses["pi-orchestrator-goal"], undefined);
     assert.equal(await section(), undefined);
     await settle("anything");
-    assert.equal(audits().length, 1, "no goal, no audit");
+    assert.equal(audits().length, 3, "no goal, no audit");
 
     // An abort ends it without an audit.
     await goal("second goal");
     await settle("partial", true);
-    assert.equal(audits().length, 1);
+    assert.equal(audits().length, 3);
     assert.match(h.state.notes.at(-1)!, /aborted/);
     await goal("status");
     assert.match(h.state.notes.at(-1)!, /No goal is active/);
@@ -1100,7 +1111,7 @@ test("goal mode sends the task, adds its rules, audits each run that settles unm
     await goal("third goal");
     await goal("off");
     await settle("partial");
-    assert.equal(audits().length, 1);
+    assert.equal(audits().length, 3);
     assert.equal(await section(), undefined);
 
     // A session switch ends it.
@@ -1108,13 +1119,13 @@ test("goal mode sends the task, adds its rules, audits each run that settles unm
     const other = h.make();
     await h.start(other);
     await settle("partial", false, other);
-    assert.equal(audits().length, 1);
+    assert.equal(audits().length, 3);
     assert.equal(await section(other), undefined);
 
     // At most GOAL_MAX_ROUNDS audits, then goal mode stops on its own.
     await goal("endless", other);
     for (let i = 0; i < 21; i++) await settle("not yet", false, other);
-    assert.equal(audits().length, 21);
+    assert.equal(audits().length, 23);
     assert.match(h.state.notes.at(-1)!, /stopped after 20 audits/);
   } finally { await h.close(); }
 });

@@ -4,7 +4,7 @@ import { lstatSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai/providers/model-schema";
-import { GOAL_COMPLETE, GOAL_MAX_ROUNDS, goalAuditPrompt, goalMarked, goalRules, grillMePrompt, lastAssistantText, advancePlan, blockedTool, phaseNote, phaseOf, runsDirect, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, resumePlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
+import { GOAL_BLOCKED, GOAL_COMPLETE, GOAL_MAX_ROUNDS, goalAuditPrompt, goalBlocked, goalMarked, goalRules, grillMePrompt, lastAssistantText, advancePlan, blockedTool, phaseNote, phaseOf, runsDirect, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, resumePlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
 
 function fixture(): import("./orchestrator-utils.ts").Plan {
   return { id: "p1", goal: "change", approved: true, phase: "execute" as const, createdAt: "now", steps: [
@@ -209,6 +209,9 @@ test("goal mode: only a last line of GOAL_COMPLETE marks the goal met, read from
   assert.equal(goalMarked("I will write GOAL_COMPLETE once the tests pass."), false);
   assert.equal(goalMarked("GOAL_COMPLETE\nexcept the docs"), false);
   assert.equal(goalMarked(""), false);
+  assert.equal(goalBlocked("Which database should I target?\nGOAL_BLOCKED\n"), true);
+  assert.equal(goalBlocked("If I need you I will write GOAL_BLOCKED."), false);
+  assert.equal(goalMarked("GOAL_BLOCKED"), false);
   const messages = [
     { role: "assistant", content: [{ type: "text", text: "done\nGOAL_COMPLETE" }] },
     { role: "toolResult", content: [{ type: "text", text: "GOAL_COMPLETE" }] },
@@ -227,6 +230,7 @@ test("goal rules and audit prompts carry the goal, the evidence demand and the m
   assert.match(audit, new RegExp(`^\\[goal audit 3/${GOAL_MAX_ROUNDS}\\]`));
   assert.match(audit, /each deliverable/);
   assert.match(audit, new RegExp(GOAL_COMPLETE));
+  for (const text of [rules, audit]) assert.match(text, new RegExp(`end your reply with ${GOAL_BLOCKED} alone on its last line`));
   const grill = grillMePrompt("  add rate limits  ");
   assert.match(grill, /The task: add rate limits\n/);
   assert.match(grill, /Explore the codebase first/);
