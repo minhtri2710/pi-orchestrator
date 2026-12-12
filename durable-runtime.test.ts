@@ -68,7 +68,7 @@ async function orchestratorHarness(config?: Config, settings: object = {}) {
   faux.setResponses(Array.from({ length: 8 }, () => hang) as never);
   const models: Record<string, any> = { "s/own": { provider: "s", id: "own", reasoning: true }, "b/run": faux.getModel() };
   const renderers: Record<string, Function> = {};
-  const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; triggerTurn?: boolean; display?: boolean; details?: any }[], widget: undefined as string[] | undefined, thinking: "medium", confirm: async () => true, pane: undefined as undefined | ((component: any, done: (value: unknown) => void) => Promise<void> | void), userSent: [] as { text: string; deliverAs?: string }[], statuses: {} as Record<string, string | undefined> };
+  const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; triggerTurn?: boolean; display?: boolean; details?: any }[], widget: undefined as string[] | undefined, thinking: "medium", confirm: async () => true, pane: undefined as undefined | ((component: any, done: (value: unknown) => void) => Promise<void> | void), userSent: [] as { text: string; deliverAs?: string }[], statuses: {} as Record<string, string | undefined>, idle: true };
   let active = ["read", "bash", "edit", "ffgrep", "docs_lookup"];
   const pi = {
     on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
@@ -77,7 +77,7 @@ async function orchestratorHarness(config?: Config, settings: object = {}) {
     getSettings: () => settings, getThinkingLevel: () => state.thinking, setThinkingLevel: (level: string) => { state.thinking = level; },
   };
   orchestrator(pi as any);
-  const make = (sessionId = `memory-${crypto.randomUUID()}`, dir = "") => ({ cwd: process.cwd(), hasUI: true, mode: config?.enabled ? "tui" : undefined, get model() { return state.model; },
+  const make = (sessionId = `memory-${crypto.randomUUID()}`, dir = "") => ({ cwd: process.cwd(), hasUI: true, isIdle: () => state.idle, mode: config?.enabled ? "tui" : undefined, get model() { return state.model; },
     sessionManager: { getSessionId: () => sessionId, getSessionDir: () => dir },
         modelRegistry: { getAll: () => [faux.getModel()], getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple, find: (provider: string, id: string) => models[`${provider}/${id}`] },
     ui: { custom: (factory: Function) => new Promise((resolve) => { const component = factory({ terminal: { rows: 40 }, requestRender: () => {} }, { fg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), resolve); void Promise.resolve(state.pane?.(component, resolve)); }), notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: (key: string, text?: string) => { state.statuses[key] = text; }, setWidget: (_key: string, widget: any) => { if (typeof widget !== "function") { state.widget = widget; return; } const paint = () => { state.widget = component.render(200); }; const component = widget({ requestRender: paint }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }); paint(); }, setFooter: () => {} } }) as any;
@@ -1130,15 +1130,16 @@ test("goal mode sends the task, adds its rules, audits each run that settles unm
   } finally { await h.close(); }
 });
 
-test("/grill-me sends the alignment prompt as the user's message, with or without a task", async () => {
+test("/grill-me sends the alignment prompt as the user's message, with or without a task, queued only while a run streams", async () => {
   const h = await orchestratorHarness();
   try {
     await h.commandsGrill("add rate limits to the API");
+    h.state.idle = false;
     await h.commandsGrill("");
     assert.equal(h.state.userSent.length, 2);
     assert.match(h.state.userSent[0].text, /^\[grill-me\][\s\S]*The task: add rate limits to the API[\s\S]*one question at a time/);
     assert.match(h.state.userSent[1].text, /ask me for it first/);
-    assert.equal(h.state.userSent[0].deliverAs, "followUp");
+    assert.deepEqual(h.state.userSent.map((sent) => sent.deliverAs), [undefined, "followUp"]);
   } finally { await h.close(); }
 });
 

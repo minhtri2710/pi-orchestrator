@@ -823,7 +823,7 @@ export default function (pi: ExtensionAPI) {
   });
   pi.registerCommand("grill-me", {
     description: "Align on a task's requirements first: the agent explores the code, then interviews you one question at a time",
-    handler: async (args) => { pi.sendUserMessage(grillMePrompt(args), { deliverAs: "followUp" }); },
+    handler: async (args, ctx) => { pi.sendUserMessage(grillMePrompt(args), ctx.isIdle() ? undefined : { deliverAs: "followUp" }); },
   });
   pi.registerCommand("goal", {
     description: "Goal mode: /goal <task> works until the goal is proven met (GOAL_COMPLETE), /goal status, /goal off",
