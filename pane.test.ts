@@ -113,6 +113,7 @@ test("the notes message lists notes in plan order with each step's status; none 
 
 test("diff lines color the stat, headers, hunks, additions and removals, and report a clean tree or an error", () => {
   assert.deepEqual(diffLines({ stat: "", diff: "", untracked: [] }), [{ text: "No changes in the working tree.", tone: "dim" }]);
+  assert.notDeepEqual(diffLines({ stat: "", diff: "diff --git a/a b/a\nold mode 100644\nnew mode 100755", untracked: [] }), [{ text: "No changes in the working tree.", tone: "dim" }], "a patch without stat lines is still a change");
   assert.deepEqual(diffLines({ error: "not a git repository" }), [{ text: "git diff failed: not a git repository", tone: "error" }]);
   const tones = diffLines({ stat: " a | 1 +", diff: "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +1 @@\n+x\n-y\n z", untracked: [] }).map((line) => line.tone);
   assert.deepEqual(tones, ["accent", "dim", "accent", "accent", "accent", "dim", "toolDiffAdded", "toolDiffRemoved", "toolDiffContext"]);
@@ -134,12 +135,26 @@ test("gitDiff reads the stat, the patch and untracked files of a real repository
     await git("commit", "-qm", "init");
     writeFileSync(join(dir, "a.ts"), "new\n");
     writeFileSync(join(dir, "b.ts"), "fresh\n");
+    writeFileSync(join(dir, "c.ts"), "staged\n");
+    await git("add", "c.ts");
     const result = await gitDiff(exec, dir);
     assert.ok(!("error" in result));
     assert.match(result.stat, /a\.ts \| 2 \+-/);
+    assert.match(result.stat, /c\.ts \| 1 \+/, "staged changes are part of the diff");
     assert.match(result.diff, /-old\n\+new/);
+    assert.match(result.diff, /\+staged/);
     assert.deepEqual(result.untracked, ["b.ts"]);
     const failed = await gitDiff(exec, outside);
     assert.ok("error" in failed && /not a git repository|git/.test(failed.error));
+    // Before the first commit there is no HEAD: staged files still show, against the empty tree.
+    await run("git", ["init", "-q"], { cwd: outside });
+    writeFileSync(join(outside, "c.ts"), "staged\n");
+    writeFileSync(join(outside, "d.ts"), "loose\n");
+    await run("git", ["add", "c.ts"], { cwd: outside });
+    const unborn = await gitDiff(exec, outside);
+    assert.ok(!("error" in unborn));
+    assert.match(unborn.stat, /c\.ts \| 1 \+/);
+    assert.match(unborn.diff, /\+staged/);
+    assert.deepEqual(unborn.untracked, ["d.ts"]);
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); }
 });

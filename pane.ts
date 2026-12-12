@@ -2,7 +2,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Input, matchesKey, replaceControlCharacters, SelectList, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { clause, planLine, type Plan, type Step } from "./orchestrator-utils.ts";
 
-/** The working tree's changes as /orchestrator review shows them: `git diff --stat`, `git diff`, and files git does not track yet. */
+/** The working tree's changes as /orchestrator review shows them: `git diff --stat HEAD`, `git diff HEAD`, and files git does not track yet. */
 export type DiffResult = { stat: string; diff: string; untracked: string[] } | { error: string };
 /**
  * What the review pane shows and may change. `plan` is a snapshot: the pane never changes the plan, it returns the
@@ -23,7 +23,7 @@ const clean = (text: string) => replaceControlCharacters(text);
 
 type Exec = (command: string, args: string[], options: { cwd: string; timeout: number; maxBuffer: number }) => Promise<{ stdout: string; stderr: string; code: number; truncated: boolean }>;
 const DIFF_BYTES = 2_000_000;
-/** The working tree against HEAD, as `git diff` shows it: the stat, the patch, and untracked files, which git diff leaves out. */
+/** The working tree and index against HEAD, as `git diff HEAD` shows it (staged changes included; the empty tree stands for HEAD in a repository without a commit), with untracked files, which git diff leaves out. */
 export async function gitDiff(exec: Exec, cwd: string): Promise<DiffResult> {
   const run = async (args: string[]) => {
     const result = await exec("git", ["--no-pager", ...args], { cwd, timeout: 15_000, maxBuffer: DIFF_BYTES });
@@ -31,7 +31,9 @@ export async function gitDiff(exec: Exec, cwd: string): Promise<DiffResult> {
     return result.truncated ? `${result.stdout}\n[output cut at ${DIFF_BYTES} bytes]` : result.stdout;
   };
   try {
-    const [stat, diff, untracked] = await Promise.all([run(["diff", "--no-color", "--stat"]), run(["diff", "--no-color", "--no-ext-diff"]), run(["ls-files", "--others", "--exclude-standard"])]);
+    const head = (await exec("git", ["rev-parse", "--verify", "--quiet", "HEAD"], { cwd, timeout: 15_000, maxBuffer: DIFF_BYTES })).code === 0;
+    const base = head ? "HEAD" : (await run(["hash-object", "-t", "tree", "/dev/null"])).trim();
+    const [stat, diff, untracked] = await Promise.all([run(["diff", "--no-color", "--stat", base]), run(["diff", "--no-color", "--no-ext-diff", base]), run(["ls-files", "--others", "--exclude-standard"])]);
     return { stat: stat.trimEnd(), diff: diff.trimEnd(), untracked: untracked.split("\n").filter(Boolean) };
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
@@ -63,7 +65,7 @@ export function stepDetail(step: Step, index: number, note: string | undefined):
 export function diffLines(result: DiffResult | undefined): { text: string; tone: string }[] {
   if (!result) return [{ text: "Loading git diff...", tone: "dim" }];
   if ("error" in result) return [{ text: `git diff failed: ${result.error}`, tone: "error" }];
-  if (!result.stat.trim() && !result.untracked.length) return [{ text: "No changes in the working tree.", tone: "dim" }];
+  if (!result.stat.trim() && !result.diff.trim() && !result.untracked.length) return [{ text: "No changes in the working tree.", tone: "dim" }];
   const out: { text: string; tone: string }[] = [];
   for (const line of result.stat.split("\n").filter(Boolean)) out.push({ text: line, tone: "accent" });
   if (result.untracked.length) out.push({ text: `Untracked (not in git diff): ${result.untracked.join(", ")}`, tone: "warning" });
