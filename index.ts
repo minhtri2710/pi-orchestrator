@@ -605,7 +605,7 @@ export default function (pi: ExtensionAPI) {
     return box;
   });
   pi.registerTool({
-    name: "orchestrator_plan", label: "Orchestrator Plan", description: "Record a concrete plan; while plan mode is on, every change to files, even a small one, goes through it. Frame each step as a problem with an observable outcome, not a recipe. With auto-approval on (the default), it is approved at once and runs; with it off, the user must approve it through /orchestrator approve first. It runs on a separate executor when an executor role on another model or thinking level is configured, and otherwise directly in this session, which then executes each step itself and records it with orchestrator_step. Choose a separate executor's tools for this plan with executor.tools, for example read-only tools for a plan that only inspects.", parameters: PlanSchema, prepareArguments: parseJsonStringArguments(PlanSchema),
+    name: "orchestrator_plan", label: "Orchestrator Plan", exposure: "model-only", description: "Record a concrete plan; while plan mode is on, every change to files, even a small one, goes through it. Frame each step as a problem with an observable outcome, not a recipe. With auto-approval on (the default), it is approved at once and runs; with it off, the user must approve it through /orchestrator approve first. It runs on a separate executor when an executor role on another model or thinking level is configured, and otherwise directly in this session, which then executes each step itself and records it with orchestrator_step. Choose a separate executor's tools for this plan with executor.tools, for example read-only tools for a plan that only inspects.", parameters: PlanSchema, prepareArguments: parseJsonStringArguments(PlanSchema),
     promptGuidelines: [DELEGATION_ROUTING],
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_plan", (value) => recordedLine(value)),
@@ -627,7 +627,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: "orchestrator_review", label: "Orchestrator Review", defaultActive: false, description: "Planner only: decide on a plan the executor handed back, after its last step or because it stopped early. resume sends the executor back to work, finish closes the plan once everything is proven, replan stops the executor and discards the plan. The executor records its own steps; this tool does not complete them.", parameters: Type.Object({ action: Type.Union([Type.Literal("replan"), Type.Literal("finish"), Type.Literal("resume")]), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
+    name: "orchestrator_review", label: "Orchestrator Review", exposure: "model-only", defaultActive: false, description: "Planner only: decide on a plan the executor handed back, after its last step or because it stopped early. resume sends the executor back to work, finish closes the plan once everything is proven, replan stops the executor and discards the plan. The executor records its own steps; this tool does not complete them.", parameters: Type.Object({ action: Type.Union([Type.Literal("replan"), Type.Literal("finish"), Type.Literal("resume")]), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_review", (value, args) => reviewLine(args.action, value)),
     async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -663,7 +663,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: "orchestrator_message", label: "Orchestrator Message", defaultActive: false, description: "Planner only: send the running executor a message. It steers the executor mid-run, or starts it again when it waits for an answer to its question. Use it to pass on what the user says, or to answer an [executor question].", parameters: Type.Object({ text: Type.String({ minLength: 1, maxLength: 4000 }) }),
+    name: "orchestrator_message", label: "Orchestrator Message", exposure: "model-only", defaultActive: false, description: "Planner only: send the running executor a message. It steers the executor mid-run, or starts it again when it waits for an answer to its question. Use it to pass on what the user says, or to answer an [executor question].", parameters: Type.Object({ text: Type.String({ minLength: 1, maxLength: 4000 }) }),
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_message", (value) => `Message sent to the executor · ${planLine(value)}`),
     async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -677,7 +677,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: STEP_TOOL, label: "Orchestrator Step", defaultActive: false, description: "Record progress on the plan this session runs directly. complete_step marks the running step done, only after you verified it with real commands or checks, and starts the next one; the last one finishes the plan. replan reports that a replan condition triggered or an assumption broke: the plan is discarded and you are back in PLAN.", parameters: StepSchema,
+    name: STEP_TOOL, label: "Orchestrator Step", exposure: "model-only", defaultActive: false, description: "Record progress on the plan this session runs directly. complete_step marks the running step done, only after you verified it with real commands or checks, and starts the next one; the last one finishes the plan. replan reports that a replan condition triggered or an assumption broke: the plan is discarded and you are back in PLAN.", parameters: StepSchema,
     renderCall: () => new Container(),
     renderResult: planResult(STEP_TOOL, (value, args) => args.action === "replan" ? "Replan · plan discarded" : value.phase === "complete" ? `Plan finished · ${planLine(value)}` : `Step ${args.stepId ?? ""} done · ${planLine(value)}`),
     async execute(_id, params, _signal, _onUpdate, ctx) {
