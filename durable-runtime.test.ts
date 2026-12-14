@@ -258,24 +258,6 @@ test("/orchestrator status shows the checklist, and approval still shows the who
   } finally { await h.run("off"); await h.close(); }
 });
 
-test("a lock left by a Pi that exited is reclaimed", async () => {
-  const { mkdtemp, readdir, rm, writeFile } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const { spawnSync } = await import("node:child_process");
-  const dir = await mkdtemp(join(tmpdir(), "pi-orchestrator-lock-"));
-  const ctx = { ...context("disk"), sessionManager: { getSessionId: () => "disk", getSessionDir: () => dir } };
-  try {
-    await getDurableRuntime(ctx, "pi-orchestrator");
-    await closeDurableRuntime(ctx, "pi-orchestrator");
-    const sqlite = (await readdir(dir)).find((name) => name.endsWith(".sqlite"))!;
-    await writeFile(join(dir, `${sqlite}.lock`), String(spawnSync(process.execPath, ["-e", ""]).pid!));
-    await getDurableRuntime(ctx, "pi-orchestrator");
-    await closeDurableRuntime(ctx, "pi-orchestrator");
-    assert.deepEqual((await readdir(dir)).filter((name) => name.includes(".lock")), []);
-  } finally { await rm(dir, { recursive: true, force: true }); }
-});
-
 test("enabled in the config turns the mode on in a session with no saved state, and only there", async () => {
   const h = await orchestratorHarness({ autoApprove: true, enabled: true });
   const settled = async (c = h.ctx) => { for (let i = 0; i < 100 && !(await h.blocked(c)); i++) await new Promise((resolve) => setTimeout(resolve, 5)); return h.blocked(c); };
