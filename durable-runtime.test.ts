@@ -248,7 +248,7 @@ test("/orchestrator status shows the checklist, and approval still shows the who
     await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do", files: ["a.ts"], verify: ["npm test"], replanIf: ["it breaks"] }, { id: "two", task: "then" }] }, undefined, undefined, h.ctx);
     await h.run("status");
     const shown = h.state.notes.at(-1)!;
-    assert.match(shown, /^PLAN · approval required\nPlan · 0\/2 done · g\n  \u25cb one: do\n  \u25cb two: then$/);
+    assert.match(shown, /^PLAN · approval required\nPlan · 0\/2 done · g\n  \u25cb one: do\n  \u25cb two: then\n\nRecent traces:\nNo telemetry: a session without a directory records none\.$/);
     assert.doesNotMatch(shown, /npm test|a\.ts|it breaks/, "status leaves out what the approval dialog shows");
     const ctx = { ...h.ctx, ui: { ...h.ctx.ui, confirm: (_title: string, body: string) => { confirmed.push(body); return Promise.resolve(false); } } };
     await h.run("approve", ctx);
@@ -622,12 +622,36 @@ test("/orchestrator status in the TUI adds a markdown entry for the plan; the ot
     await h.run("status", { ...h.ctx, mode: "tui" });
     const entry = h.state.entries.at(-1)!;
     assert.equal(entry.type, "pi-orchestrator-status");
-    assert.match(entry.data.markdown, /^\*\*EXECUTE · approved · executor b\/run running\*\* · 0\/1 done\n\n> g\n\n- \u25cf \*\*one\*\* do$/);
+    assert.match(entry.data.markdown, /^\*\*EXECUTE · approved · executor b\/run running\*\* · 0\/1 done\n\n> g\n\n- \u25cf \*\*one\*\* do\n\n\*\*Recent traces\*\*\n\n```\nNo telemetry: a session without a directory records none\.\n```$/);
     const component = h.renderers["pi-orchestrator-status"]({ data: entry.data }, { expanded: false }, theme);
     const shown = component.render(80).map((line: string) => line.trim()).filter(Boolean);
     assert.ok(shown.some((line: string) => line.includes("one")) && shown.some((line: string) => line.includes("do")), shown.join("|"));
     assert.equal(h.renderers["pi-orchestrator-status"]({ data: {} }, { expanded: false }, theme), undefined);
   } finally { await h.run("off"); await h.close(); }
+});
+
+test("/orchestrator status lists the session's recent durable traces, and a telemetry file it cannot read does not fail it", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { databasePath } = await import("@minhtri2710/pi-durable-shared/session-store");
+  const dir = await mkdtemp(join(tmpdir(), "pi-orchestrator-traces-"));
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const c = h.make(`disk-${crypto.randomUUID()}`, dir);
+  try {
+    await h.start(c);
+    await h.plan(c);
+    await until(() => h.hung.started === 1);
+    await h.run("off", c);
+    // A close flushes what the runtime recorded to its telemetry file.
+    await closeDurableRuntime(c, "pi-orchestrator");
+    await h.run("status", { ...c, mode: "rpc" });
+    assert.match(h.state.notes.at(-1)!, /^EXECUTE · disabled\nPlan · 0\/1 done · g\n  \u25cf one: do\n\nRecent traces:\npi\.durable\./);
+    await closeDurableRuntime(c, "pi-orchestrator");
+    await writeFile(databasePath(c, "pi-orchestrator").telemetryPath!, "not a database".repeat(100));
+    await h.run("status", { ...c, mode: "tui" });
+    assert.match(h.state.entries.at(-1)!.data.markdown, /\n\n\*\*Recent traces\*\*\n\n```\nunavailable: /);
+  } finally { await h.shutdown("quit", c); await h.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test("a step's result carries the running step, not the whole plan; the review message carries the whole plan", async () => {

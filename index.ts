@@ -9,6 +9,7 @@ import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import { advancePlan, applyRow, approvePlan, brief, goalAuditPrompt, goalBlocked, goalMarked, goalRules, GOAL_MAX_ROUNDS, grillMePrompt, hasOpenStep, planSituation, lastAssistantText, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, rowValue, planRole, runsDirect, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
 import { abortExecutor, closeRuntime, executorActivity, guardRuntime, executorEntry, executorEvidence, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
 import { invalidateWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { codemodeOf, configureWorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
@@ -714,8 +715,10 @@ export default function (pi: ExtensionAPI) {
         if (plan?.executor) executor = " · executor " + plan.executor.model + (executionApproved ? " running" : " stopped");
         else if (plan?.direct && plan.approved) executor = " · direct";
         const label = plan ? `${plan.phase.toUpperCase()} · ${status}${executor}` : "";        // The TUI draws the plan as markdown in the transcript; other modes get the plain checklist.
-        if (plan && ctx.mode === "tui") { pi.appendEntry("pi-orchestrator-status", { markdown: plain(statusMarkdown(plan, label)) }); return; }
-        ctx.ui.notify(plan ? plain(`${label}\n${(checklist(plan) ?? [`Plan · ${planLine(plan)}`]).join("\n")}`) : enabled ? "Plan mode enabled; no plan yet." : "Orchestrator disabled.", "info");
+        // Traces are an aid: a telemetry file that cannot be read is reported in place, not as a failed status.
+        const traces = await durableTraces(ctx, "pi-orchestrator", 3).catch((error) => `unavailable: ${error instanceof Error ? error.message : String(error)}`);
+        if (plan && ctx.mode === "tui") { pi.appendEntry("pi-orchestrator-status", { markdown: plain(`${statusMarkdown(plan, label)}\n\n**Recent traces**\n\n\`\`\`\n${traces}\n\`\`\``) }); return; }
+        ctx.ui.notify(plain(`${plan ? `${label}\n${(checklist(plan) ?? [`Plan · ${planLine(plan)}`]).join("\n")}` : enabled ? "Plan mode enabled; no plan yet." : "Orchestrator disabled."}\n\nRecent traces:\n${traces}`), "info");
         return;
       }
       if (action === "off") { await setEnabled(false, ctx); ctx.ui.notify("Orchestrator disabled.", "info"); return; }
