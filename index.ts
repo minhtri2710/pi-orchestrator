@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { Type } from "typebox";
-import { DynamicBorder, FooterComponent, getAgentDir, getMarkdownTheme, getSelectListTheme, getSettingsListTheme, type ExtensionAPI, type ExtensionContext, type ThemeColor } from "@earendil-works/pi-coding-agent";
-import { Box, Container, fuzzyFilter, getKeybindings, Input, Markdown, replaceControlCharacters, SelectList, SettingsList, Text, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
+import { DynamicBorder, FooterComponent, getAgentDir, getMarkdownTheme, getSettingsListTheme, type ExtensionAPI, type ExtensionContext, type ThemeColor } from "@earendil-works/pi-coding-agent";
+import { Box, Container, Markdown, replaceControlCharacters, SettingsList, Text, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
@@ -13,6 +13,7 @@ import { invalidateWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { codemodeOf, configureWorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { parseModel, resolveModel } from "@minhtri2710/pi-durable-shared/model";
+import { ModelPicker } from "@minhtri2710/pi-durable-shared/model-picker";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { configureWorkerWarming, normalizeCacheWarmingSetting } from "@minhtri2710/pi-durable-shared/worker-warming";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
@@ -69,32 +70,6 @@ function planResult(label: string, line: (value: Plan, args: { action?: string; 
   };
 }
 
-/** A model list with a fuzzy search line; Enter picks, Escape keeps the current model. */
-class ModelPicker implements Component {
-  private search = new Input();
-  private list!: SelectList;
-  private models: string[];
-  private current: string;
-  private done: (picked?: string) => void;
-  constructor(models: string[], current: string, done: (picked?: string) => void) { this.models = models; this.current = current; this.done = done; this.filter(); }
-  private filter() {
-    const items = fuzzyFilter(this.models, this.search.getValue(), (key) => key).map((key) => ({ value: key, label: key }));
-    this.list = new SelectList(items, Math.min(Math.max(items.length, 1), 12), getSelectListTheme());
-    this.list.setSelectedIndex(Math.max(0, items.findIndex((item) => item.value === this.current)));
-    this.list.onSelect = (item) => this.done(item.value);
-    this.list.onCancel = () => this.done();
-  }
-  handleInput(data: string) {
-    const kb = getKeybindings();
-    if (["tui.select.up", "tui.select.down", "tui.select.confirm", "tui.select.cancel", "tui.select.pageUp", "tui.select.pageDown"].some((key) => kb.matches(data, key as Parameters<typeof kb.matches>[1]))) { this.list.handleInput(data); return; }
-    const before = this.search.getValue();
-    this.search.handleInput(data);
-    if (this.search.getValue() !== before) this.filter();
-  }
-  render(width: number) { return [...this.search.render(width), "", ...this.list.render(width)]; }
-  invalidate() { this.list.invalidate(); }
-}
-
 const ROW_HELP: Partial<Record<ModelRow, string>> = { auto: "on: a recorded plan runs at once; off: it waits for /orchestrator approve", default: "on: a session with no saved orchestrator state starts in plan mode" };
 const ROW_LABEL: Record<ModelRow, string> = { executor: "Executor", "executor.thinking": "Executor thinking", auto: "Auto-approve", default: "On in new sessions" };
 /** /orchestrator models: the executor, its thinking level, and auto-approval on one screen, framed like /settings. */
@@ -114,7 +89,7 @@ class ModelsView implements Component {
     const rowFields = (row: ModelRow) => {
       if (row === "auto" || row === "default") return { values: ["on", "off"] };
       if (row.endsWith("thinking")) return { values: THINKING_VALUES };
-      return { submenu: (current: string, close: (value?: string) => void) => new ModelPicker(["off", ...(current === "off" || models.includes(current) ? models : [current, ...models])], current, close) };
+      return { submenu: (current: string, close: (value?: string) => void) => new ModelPicker(["off", ...(current === "off" || models.includes(current) ? models : [current, ...models])], close, current) };
     };
     const items = MODEL_ROWS.map((row) => ({
       id: row, label: ROW_LABEL[row], currentValue: rowValue(config, row),
