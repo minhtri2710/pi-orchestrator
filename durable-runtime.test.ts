@@ -569,7 +569,8 @@ test("the last step hands the plan to the planner, and only its review can finis
   try {
     await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }, { id: "two", task: "then" }] }, undefined, undefined, h.ctx);
     await assert.rejects(h.review("finish"), /only from its review/);
-    await assert.rejects(h.review("resume"), /already executing/);
+    const again = await h.review("resume");
+    assert.match(again.content[0].text, /^Nothing to resume\. Plan \S+ \(0\/2 done · ● one\) is executing: the executor works on step one\..*Your note was not sent/s, "a repeated resume reports the state and sends no note");
     await done("one");
     const shown = h.state.sent.at(-1)!;
     assert.deepEqual([shown.triggerTurn, shown.display, shown.details], [false, false, undefined], "a step starts no turn and has no box of its own: the checklist shows it");
@@ -577,7 +578,7 @@ test("the last step hands the plan to the planner, and only its review can finis
     await done("two");
     const review = h.state.sent.at(-1)!;
     assert.match(review.content, /^\[plan review\] Every step is done/);
-    assert.deepEqual([review.deliverAs, review.triggerTurn, h.state.model.id], ["followUp", true, "own"]);
+    assert.deepEqual([review.deliverAs, review.triggerTurn, h.state.model.id], ["steer", true, "own"]);
     assert.equal(await h.blocked(), true);
     await assert.rejects(done("two"), /No plan is executing/);
     await h.review("finish");
@@ -740,7 +741,7 @@ test("off, a replan from the executor and a new plan each stop the executor", as
       if (how === "executor replan") {
         const sent = h.state.sent.at(-1)!;
         assert.match(sent.content, /^\[plan replan\] The executor asks for a replan: assumption broke/);
-        assert.deepEqual([sent.deliverAs, sent.triggerTurn], ["followUp", true]);
+        assert.deepEqual([sent.deliverAs, sent.triggerTurn], ["steer", true]);
         assert.match(sent.content, /Discarded plan:[\s\S]*\[running\] /, "the planner still sees the old plan");
         assert.equal(await h.blocked(), true, "plan mode stays on");
         assert.equal(h.state.widget, undefined, "the checklist of the discarded plan is gone");
@@ -762,7 +763,7 @@ test("an executor that stops with steps left hands the plan to the planner, and 
     await h.plan();
     await until(() => h.state.sent.some((message) => /^\[plan review\] The executor stopped/.test(message.content)));
     const review = h.state.sent.at(-1)!;
-    assert.deepEqual([review.deliverAs, review.triggerTurn], ["followUp", true]);
+    assert.deepEqual([review.deliverAs, review.triggerTurn], ["steer", true]);
     assert.match(review.content, /I could not go on/);
     assert.equal(await h.blocked(), true);
     const resumed = await h.review("resume");
@@ -843,7 +844,7 @@ test("the executor asks the planner and waits: the question starts a planner tur
     await until(() => h.state.sent.some((message) => /^\[executor question\]/.test(message.content)));
     const question = h.state.sent.at(-1)!;
     assert.match(question.content, /which port\?/);
-    assert.deepEqual([question.deliverAs, question.triggerTurn], ["followUp", true]);
+    assert.deepEqual([question.deliverAs, question.triggerTurn], ["steer", true]);
     // The turn that ended on the question is not a stop: no review, the plan keeps executing.
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.equal(h.state.sent.some((message) => /^\[plan review\]/.test(message.content)), false);
@@ -885,6 +886,25 @@ test("orchestrator_message steers an executor that is running, and fails when no
     await h.review("replan");
     await until(() => h.hung.aborted >= 1);
     await assert.rejects(h.tools.orchestrator_message.execute("t", { text: "hi" }, undefined, undefined, h.ctx), /No executor is running/);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("calls that follow a review message the plan has moved past name the plan's state and the next move", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const message = (text: string) => h.tools.orchestrator_message.execute("t", { text }, undefined, undefined, h.ctx);
+  try {
+    await h.plan();
+    await done("one");
+    // The sequence from a real session: the planner, unaware the executor stopped, messages it, then resumes a plan whose steps are all done.
+    await assert.rejects(message("carry on"), /No executor is running, so the message was not sent\. Plan plan-\S+ \(1\/1 done · review\) is in review and every step is done\. Call orchestrator_review\(finish\)/);
+    await assert.rejects(h.review("resume"), /Nothing to resume: every step is done\. Plan plan-\S+ .*orchestrator_review\(finish\)/);
+    await h.review("finish");
+    // A queued review message arrives after the finish: resume and finish again.
+    await assert.rejects(h.review("resume"), /Nothing to resume\. Plan plan-\S+ \(1\/1 done\) is finished\. .*stale/);
+    const again = await h.review("finish");
+    assert.match(again.content[0].text, /^Nothing to finish\. Plan plan-\S+ \(1\/1 done\) is finished\./);
+    await assert.rejects(message("hi"), /is finished\. .*stale/);
+    await assert.rejects(h.review("replan"), /Nothing to replan\. .*is finished/);
   } finally { await h.run("off"); await h.close(); }
 });
 
@@ -1159,7 +1179,7 @@ test("/orchestrator review approves the plan the user reviewed, sends step notes
     await h.run("review", tui);
     const sent = h.state.sent.at(-1)!;
     assert.match(sent.content, /^\[plan review notes\][\s\S]*- one \[pending\]: check edge cases/);
-    assert.deepEqual([sent.deliverAs, sent.triggerTurn, sent.details?.title], ["followUp", true, "Plan review notes · 0/1 done"]);
+    assert.deepEqual([sent.deliverAs, sent.triggerTurn, sent.details?.title], ["steer", true, "Plan review notes · 0/1 done"]);
     assert.match(h.state.notes.at(-1)!, /Sent 1 step note to the planner/);
     h.state.pane = (pane) => { assert.doesNotMatch(pane.render(120).join("\n"), /✎/, "sent notes are cleared"); pane.handleInput("\x1b"); };
     await h.run("review", tui);

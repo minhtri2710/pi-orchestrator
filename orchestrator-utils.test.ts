@@ -4,7 +4,7 @@ import { lstatSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai/providers/model-schema";
-import { GOAL_BLOCKED, GOAL_COMPLETE, GOAL_MAX_ROUNDS, goalAuditPrompt, goalBlocked, goalMarked, goalRules, grillMePrompt, lastAssistantText, advancePlan, blockedTool, phaseNote, phaseOf, runsDirect, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, readConfig, recordedLine, reviewLine, rowValue, resumePlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
+import { GOAL_BLOCKED, GOAL_COMPLETE, GOAL_MAX_ROUNDS, goalAuditPrompt, goalBlocked, goalMarked, goalRules, grillMePrompt, lastAssistantText, advancePlan, blockedTool, phaseNote, phaseOf, runsDirect, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, planSituation, readConfig, recordedLine, reviewLine, rowValue, resumePlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
 
 function fixture(): import("./orchestrator-utils.ts").Plan {
   return { id: "p1", goal: "change", approved: true, phase: "execute" as const, createdAt: "now", steps: [
@@ -238,4 +238,20 @@ test("goal rules and audit prompts carry the goal, the evidence demand and the m
   assert.match(grill, /recommended option/);
   assert.match(grill, /Do not edit files/);
   assert.match(grillMePrompt(), /ask me for it first/, "with no task it asks for one");
+});
+
+test("planSituation names the plan, its phase and running step, and the next move", () => {
+  assert.match(planSituation(undefined, false), /^There is no active plan.*orchestrator_plan/);
+  const plan = fixture();
+  assert.match(planSituation(plan, true), /^Plan p1 \(0\/2 done · ● one\) is executing: the executor works on step one\. .*orchestrator_message/);
+  plan.executor = { conversationId: 1, submissionId: 1, model: "m", asking: true };
+  assert.match(planSituation(plan, true), /waits for your answer.*orchestrator_message/);
+  assert.match(planSituation({ ...fixture(), direct: true }, true), /directly in this session.*step one.*orchestrator_step/);
+  plan.phase = "review";
+  assert.match(planSituation(plan, false), /is in review: the executor stopped at step one\. .*orchestrator_review\(resume\)/);
+  plan.steps.forEach((step) => { step.status = "done"; });
+  assert.match(planSituation(plan, false), /in review and every step is done\. Call orchestrator_review\(finish\)/);
+  assert.match(planSituation({ ...plan, approved: false }, false), /awaits approval: \/orchestrator approve/);
+  plan.phase = "complete";
+  assert.match(planSituation(plan, false), /^Plan p1 \(2\/2 done\) is finished\. .*stale/);
 });

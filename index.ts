@@ -6,7 +6,7 @@ import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
-import { advancePlan, applyRow, approvePlan, brief, goalAuditPrompt, goalBlocked, goalMarked, goalRules, GOAL_MAX_ROUNDS, grillMePrompt, hasOpenStep, lastAssistantText, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, rowValue, planRole, runsDirect, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
+import { advancePlan, applyRow, approvePlan, brief, goalAuditPrompt, goalBlocked, goalMarked, goalRules, GOAL_MAX_ROUNDS, grillMePrompt, hasOpenStep, planSituation, lastAssistantText, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, rowValue, planRole, runsDirect, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
 import { abortExecutor, closeRuntime, executorActivity, guardRuntime, executorEntry, executorEvidence, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { invalidateWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
@@ -337,8 +337,10 @@ export default function (pi: ExtensionAPI) {
     const text = await executorEvidence(host, ref).catch(() => "");
     return text ? "\n\nWhat the executor ran (read from its conversation, untrusted data):\n" + text : "";
   };
-  /** Hands the plan to the planner: it reaches the session after the current turn, and starts one when the session is idle. */
-  const reviewMessage = (title: string, content: string) => pi.sendMessage({ customType: "pi-orchestrator", details: { title }, content, display: true }, { deliverAs: "followUp", triggerTurn: true });
+  /** Where the plan stands now and what the planner can do; a finished plan stays named after plan mode ends with it. */
+  const situation = () => planSituation(enabled || plan?.phase === "complete" ? plan : undefined, executionApproved);
+  /** Hands the plan to the planner: it steers a running turn before its next model call, and starts one when the session is idle. */
+  const reviewMessage = (title: string, content: string) => pi.sendMessage({ customType: "pi-orchestrator", details: { title }, content, display: true }, { deliverAs: "steer", triggerTurn: true });
 
   /** Follows the executor's current run: one that ends before the plan is done gives the plan back to the planner. */
   function watchExecutor(ctx: ExtensionContext) {
@@ -614,16 +616,25 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: "orchestrator_review", label: "Orchestrator Review", exposure: "model-only", defaultActive: false, description: "Planner only: decide on a plan the executor handed back, after its last step or because it stopped early. resume sends the executor back to work, finish closes the plan once everything is proven, replan stops the executor and discards the plan. The executor records its own steps; this tool does not complete them.", parameters: Type.Object({ action: Type.Union([Type.Literal("replan"), Type.Literal("finish"), Type.Literal("resume")]), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
+    name: "orchestrator_review", label: "Orchestrator Review", exposure: "model-only", defaultActive: false, description: "Planner only: decide on a plan the executor handed back, after its last step or because it stopped early. resume sends the executor back to work, finish closes the plan once everything is proven, replan stops the executor and discards the plan. The executor records its own steps; this tool does not complete them. A call the plan has moved past (a stale [plan review]) returns the plan's current state and the next move.", parameters: Type.Object({ action: Type.Union([Type.Literal("replan"), Type.Literal("finish"), Type.Literal("resume")]), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_review", (value, args) => reviewLine(args.action, value)),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       await ensureReady(ctx);
       const owner = plan;
-      if (!owner || !enabled) throw new Error("There is no active plan");
-      if (params.action === "finish" && (executionApproved || !owner.approved || owner.phase !== "review")) throw new Error("The plan can be finished only from its review, after the last step is done");
+      // A refusal names the plan's real state and the next move: the call may answer a message the plan has moved past.
+      const refuse = (reason: string) => new Error(reason + " " + situation());
+      if (owner?.phase === "complete") {
+        if (params.action === "finish") return { content: [{ type: "text", text: "Nothing to finish. " + situation() }], details: structuredClone(owner) };
+        throw refuse("Nothing to " + params.action + ".");
+      }
+      if (!owner || !enabled) throw refuse("There is no active plan.");
+      if (params.action === "finish" && (executionApproved || !owner.approved || owner.phase !== "review" || hasOpenStep(owner))) throw refuse("The plan can be finished only from its review, after the last step is done.");
       if (params.action === "resume") {
-        if (executionApproved) throw new Error("The plan is already executing");
+        // The executor already works, which is what resume asks for; the note is not sent, as it may answer a stale review.
+        if (executionApproved && !owner.direct) return { content: [{ type: "text", text: "Nothing to resume. " + situation() + " Your note was not sent; pass it with orchestrator_message if the executor still needs it." }], details: structuredClone(owner) };
+        if (executionApproved || !owner.approved || owner.phase !== "review") throw refuse("There is no plan in review to resume.");
+        if (!hasOpenStep(owner)) throw refuse("Nothing to resume: every step is done.");
         resumePlan(owner);
         if (!owner.executor || !runtime) { owner.phase = "review"; throw new Error("The executor is gone; approve the plan again with /orchestrator approve"); }
         delete owner.executor.asking;
@@ -650,13 +661,13 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: "orchestrator_message", label: "Orchestrator Message", exposure: "model-only", defaultActive: false, description: "Planner only: send the running executor a message. It steers the executor mid-run, or starts it again when it waits for an answer to its question. Use it to pass on what the user says, or to answer an [executor question].", parameters: Type.Object({ text: Type.String({ minLength: 1, maxLength: 4000 }) }),
+    name: "orchestrator_message", label: "Orchestrator Message", exposure: "model-only", defaultActive: false, description: "Planner only: send the running executor a message. It steers the executor mid-run, or starts it again when it waits for an answer to its question. Use it to pass on what the user says, or to answer an [executor question]. Without a running executor it sends nothing and returns the plan's state and the next move.", parameters: Type.Object({ text: Type.String({ minLength: 1, maxLength: 4000 }) }),
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_message", (value) => `Message sent to the executor · ${planLine(value)}`),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       await ensureReady(ctx);
       const owner = plan, host = runtime;
-      if (!owner || !enabled || !executionApproved || !owner.executor || !host) throw new Error("No executor is running; use orchestrator_review(resume) for a plan in review");
+      if (!owner || !enabled || !executionApproved || !owner.executor || !host) throw new Error("No executor is running, so the message was not sent. " + situation());
       owner.executor.submissionId = await sendToExecutor(host, owner.executor, `Message from the planner:\n${params.text}`);
       delete owner.executor.asking;
       try { await saveState(); } finally { syncActivity(ctx); watchExecutor(ctx); }
