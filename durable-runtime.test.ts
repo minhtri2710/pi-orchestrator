@@ -1195,3 +1195,31 @@ test("closing the runtime gives back the worker MCP and codemode claims after th
   assert.deepEqual(heldWhileClosing, [true, true]);
   assert.deepEqual(held(), [false, false]);
 });
+
+test("a plan's level picks the executor from pi-utils.json levels, an explicit executor model wins, and an unset level keeps the configured executor", async () => {
+  const { writeFileSync, rmSync } = await import("node:fs");
+  const levelsFile = join(AGENT_DIR, "pi-utils.json");
+  writeFileSync(levelsFile, JSON.stringify({ levels: { hard: [{ model: "x/missing" }, { model: "s/locked" }, { model: "b/run", thinking: "high" }] } }));
+  const h = await orchestratorHarness({ autoApprove: true });
+  const auth = h.ctx.modelRegistry.hasConfiguredAuth;
+  h.ctx.modelRegistry.hasConfiguredAuth = (model: { provider: string; id: string }) => model.id !== "locked";
+  const record = (extra: object) => h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }], ...extra }, undefined, undefined, h.ctx);
+  try {
+    await h.run("on");
+    const levelled = await record({ level: "hard" });
+    assert.deepEqual(levelled.details.setup, { model: "b/run", thinking: "high" }, "the first known, authenticated model of the level, with its thinking");
+    assert.equal(levelled.details.direct, false);
+    assert.match(h.state.sent.at(-1)!.content, /Executor: b\/run/);
+    await h.start();
+    await h.run("status");
+    assert.match(h.state.notes.at(-1)!, /b\/run/, "a restart keeps the level's executor");
+    const explicit = await record({ level: "hard", executor: { model: "s/own" } });
+    assert.deepEqual(explicit.details.setup, { model: "s/own" });
+    assert.equal(explicit.details.direct, true, "the session's own model runs directly");
+    const unset = await record({ level: "easy" });
+    assert.equal(unset.details.setup, undefined);
+    assert.equal(unset.details.direct, true, "an unset level falls back to the configured executor, here none");
+    await assert.rejects(record({ executor: { model: "x/missing" } }), /unknown or unauthenticated: x\/missing/);
+  } finally { h.ctx.modelRegistry.hasConfiguredAuth = auth; rmSync(levelsFile, { force: true }); await h.run("off"); await h.close(); }
+});
+

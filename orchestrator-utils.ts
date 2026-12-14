@@ -4,9 +4,9 @@ import { readJsonObject, writeJsonAtomic } from "@minhtri2710/pi-durable-shared/
 import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 
 export type Step = { id: string; task: string; files?: string[]; verify?: string[]; replanIf?: string[]; status: "pending" | "running" | "done" };
-/** The executor's tools the planner chose for one plan; omitted, it has every tool it has by default. */
-export type ExecutorSetup = { tools: string[] };
-/** `executor` is where the plan executor conversation lives, so a restart finds it again; `model` is its model as the footer shows it. `setup` is the planner's choice of its tools. `direct`, decided at the first approval, runs the plan in the session itself with no executor conversation. */
+/** The executor the planner chose for one plan: its tools (omitted, every tool it has by default) and its model, picked or resolved from a level when the plan was recorded (omitted, the configured executor role). */
+export type ExecutorSetup = { tools?: string[]; model?: string; thinking?: ModelThinkingLevel };
+/** `executor` is where the plan executor conversation lives, so a restart finds it again; `model` is its model as the footer shows it. `setup` is the planner's choice of its tools and model. `direct`, decided at the first approval, runs the plan in the session itself with no executor conversation. */
 export type Plan = { id: string; goal: string; steps: Step[]; approved: boolean; phase: "plan" | "execute" | "review" | "complete"; createdAt: string; setup?: ExecutorSetup; direct?: boolean; executor?: { conversationId: number; submissionId: number; model: string; asking?: boolean } };
 export function validatePlanSteps(steps: readonly { id: string }[]): void {
   const seen = new Set<string>();
@@ -60,6 +60,8 @@ export function phaseOf(value: Plan | undefined, executionApproved: boolean): Ph
   if (executionApproved) return value?.direct ? "direct" : "execute";
   return value?.approved && value.phase === "review" ? "review" : "plan";
 }
+/** The executor role a plan runs with: the model its setup names, else the configured role. */
+export const planRole = (value: Plan | undefined, configured: Role | undefined): Role | undefined => value?.setup?.model ? { model: value.setup.model, ...(value.setup.thinking ? { thinking: value.setup.thinking } : {}) } : configured;
 /** Whether an approved plan runs in the session itself: no executor role, or one on the session's own model and thinking level (a role without a thinking level takes the session's). `clamp` maps a level to the one the session's model runs at, as pi does, so a level the model cannot use compares as the level it gets. */
 export function runsDirect(executor: Role | undefined, session: { model?: string; thinking: ModelThinkingLevel }, clamp: (level: ModelThinkingLevel) => ModelThinkingLevel): boolean {
   return !executor || (executor.model === session.model && clamp(executor.thinking ?? session.thinking) === session.thinking);
