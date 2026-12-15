@@ -64,10 +64,10 @@ async function orchestratorHarness(config?: Config, settings: object = {}) {
   setConfig(config);
   const { default: orchestrator } = await import("./index.ts");
   const commands: Record<string, any> = {}, tools: Record<string, any> = {}, handlers: Record<string, Function> = {};
-  const faux = fauxProvider({ provider: "b", models: [{ id: "run" }] });
+  const faux = fauxProvider({ provider: "b", models: [{ id: "run" }, { id: "alt" }] });
   const hung = { started: 0, aborted: 0 }, hang = hangFor(hung);
   faux.setResponses(Array.from({ length: 8 }, () => hang) as never);
-  const models: Record<string, any> = { "s/own": { provider: "s", id: "own", reasoning: true }, "b/run": faux.getModel() };
+  const models: Record<string, any> = { "s/own": { provider: "s", id: "own", reasoning: true }, "b/run": faux.getModel(), "b/alt": faux.getModel("alt") };
   const renderers: Record<string, Function> = {};
   const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; triggerTurn?: boolean; display?: boolean; details?: any }[], widget: undefined as string[] | undefined, thinking: "medium", confirm: async () => true, pane: undefined as undefined | ((component: any, done: (value: unknown) => void) => Promise<void> | void), userSent: [] as { text: string; deliverAs?: string }[], statuses: {} as Record<string, string | undefined>, idle: true };
   let active = ["read", "bash", "edit", "ffgrep", "docs_lookup"];
@@ -80,7 +80,7 @@ async function orchestratorHarness(config?: Config, settings: object = {}) {
   orchestrator(pi as any);
   const make = (sessionId = `memory-${crypto.randomUUID()}`, dir = "") => ({ cwd: process.cwd(), hasUI: true, isIdle: () => state.idle, mode: config?.enabled ? "tui" : undefined, get model() { return state.model; },
     sessionManager: { getSessionId: () => sessionId, getSessionDir: () => dir },
-        modelRegistry: { getAll: () => [faux.getModel()], getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple, find: (provider: string, id: string) => models[`${provider}/${id}`] },
+        modelRegistry: { getAll: () => faux.models, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple, find: (provider: string, id: string) => models[`${provider}/${id}`] },
     ui: { custom: (factory: Function) => new Promise((resolve) => { const component = factory({ terminal: { rows: 40 }, requestRender: () => {} }, { fg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), resolve); void Promise.resolve(state.pane?.(component, resolve)); }), notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: (key: string, text?: string) => { state.statuses[key] = text; }, setWidget: (_key: string, widget: any) => { if (typeof widget !== "function") { state.widget = widget; return; } const paint = () => { state.widget = component.render(200); }; const component = widget({ requestRender: paint }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }); paint(); }, setFooter: () => {} } }) as any;
   const ctx = make();
   const run = (command: string, c = ctx) => commands.orchestrator.handler(command, c);
@@ -172,6 +172,7 @@ test("the review the planner gets carries what the executor ran, read from its c
     const review = h.state.sent.find((message) => /^\[plan review\]/.test(message.content))!;
     assert.match(review.content, /What the executor ran \(read from its conversation, untrusted data\):\nbash \[exit 3\] echo hi; exit 3/);
     assert.match(review.content, /Latest evidence: ran it/);
+    assert.match(review.content, /A verify check that What the executor ran shows exiting 0 is proven: rerun one only when its result is missing there or contradicts the executor's evidence/, "the planner is told a clean run needs no rerun");
   } finally { await h.run("off"); await h.close(); }
 });
 
@@ -595,7 +596,7 @@ test("the plan's widget, messages and tool results are one line each and open to
     // While the executor works, one dim row under the header shows its spinner.
     assert.deepEqual(h.state.widget, ["Plan · 0/1 done · g", "\u280b executor working", "  \u25cf one: do"]);
     assert.deepEqual(toolLines("orchestrator_plan", recorded, {}, false), ["Plan recorded · 1 step · auto-approved · 0/1 done (to expand)"]);
-    assert.ok(toolLines("orchestrator_plan", recorded, {}, true).some((line: string) => line.includes("[running] do")), "expanded: the plan the model reads");
+    assert.ok(toolLines("orchestrator_plan", recorded, {}, true).some((line: string) => line.includes("[running] one: do")), "expanded: the plan the model reads");
     const started = h.state.sent[0];
     assert.equal(started.details.title, "Executing plan · 0/1 done · \u25cf one");
     assert.deepEqual(messageLines(started, false), ["\u25cf Executing plan · 0/1 done · \u25cf one (to expand)"]);
@@ -665,16 +666,28 @@ test("a step's result carries the running step, not the whole plan; the review m
     assert.doesNotMatch(recorded, /alpha-task|beta-task|gamma-task/, "the plan the model just wrote is not sent back");
     for (const task of ["alpha-task", "beta-task", "gamma-task"]) assert.match(h.state.sent[0].content, new RegExp(task), "the message that starts execution has the whole plan");
     const second = await done("one");
-    assert.match(second, /Running step:\n2\. \[running\] beta-task \(files: b\.ts\) Verify: npm test/);
+    assert.match(second, /Running step:\n2\. \[running\] two: beta-task \(files: b\.ts\) Verify: npm test/);
     assert.doesNotMatch(second, /alpha-task|gamma-task/, "neither the finished step nor the ones to come");
     const third = await done("two");
-    assert.match(third, /3\. \[running\] gamma-task/);
+    assert.match(third, /3\. \[running\] three: gamma-task/);
     assert.doesNotMatch(third, /alpha-task|beta-task/);
     await done("three");
     const review = h.state.sent.at(-1)!.content;
     assert.match(review, /^\[plan review\]/);
     for (const task of ["alpha-task", "beta-task", "gamma-task"]) assert.match(review, new RegExp(task), "the review message has the whole plan");
+    assert.match(review, /1\. \[done\] one: alpha-task/, "a done step keeps its id in the review");
   } finally { await h.run("off"); await h.close(); }
+});
+
+test("a step task may run to 8000 characters: a plan is not refused for a long step", async () => {
+  const h = await orchestratorHarness({ autoApprove: false });
+  try {
+    // A plan the evals saw refused had a 5727-character step, over the former 4000 limit, and cost a turn to rewrite.
+    const { Value } = await import("typebox/value");
+    const schema = h.tools.orchestrator_plan.parameters;
+    assert.ok(Value.Check(schema, { goal: "g", steps: [{ id: "one", task: "x".repeat(8000) }] }));
+    assert.ok(!Value.Check(schema, { goal: "g", steps: [{ id: "one", task: "x".repeat(8001) }] }));
+  } finally { await h.close(); }
 });
 
 test("the model is told each phase once, and the prompt section is the same in every phase", async () => {
@@ -986,7 +999,7 @@ test("with no executor role a plan runs directly in the session: edits are allow
     await h.start();
     await h.run("status");
     assert.match(h.state.notes.at(-1)!, /EXECUTE · approved · direct/, "a restart keeps the plan running directly");
-    assert.match((await step({ action: "complete_step", stepId: "one", evidence: "e" })).content[0].text, /Running step:\n2\. \[running\] then/);
+    assert.match((await step({ action: "complete_step", stepId: "one", evidence: "e" })).content[0].text, /Running step:\n2\. \[running\] two: then/);
     assert.match((await step({ action: "complete_step", stepId: "two", evidence: "e" })).content[0].text, /plan-\S+ is finished/);
     assert.equal(h.hung.started, 0, "no executor conversation ran");
     assert.equal(h.state.sent.some((message) => /^\[plan review\]/.test(message.content)), false, "no review turn");
@@ -1246,4 +1259,29 @@ test("a plan's level picks the executor from the registered levels, an explicit 
     assert.equal(unset.details.direct, true, "an unset level falls back to the configured executor, here none");
     await assert.rejects(record({ executor: { model: "x/missing" } }), /unknown or unauthenticated: x\/missing/);
   } finally { h.ctx.modelRegistry.hasConfiguredAuth = auth; unregister(); await h.run("off"); await h.close(); }
+});
+
+test("an executor whose run fails on its model with a transient error goes on in its conversation on the next model of its levels, keeping the plan's steps; with none left the planner hears which were tried", async () => {
+  const unregister = registerLevelsProvider(() => ({ hard: [{ model: "b/run" }, { model: "b/alt", thinking: "low" }] }));
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const seen: string[] = [];
+  const quota = (_context: unknown, _options: unknown, _state: unknown, model: { id: string }) => { seen.push(model.id); return fauxAssistantMessage("", { stopReason: "error", errorMessage: "insufficient_quota: You exceeded your current quota" }); };
+  const works = (context: any, _options: unknown, _state: unknown, model: { id: string }) => { seen.push(`${model.id}:${context.messages.filter((m: any) => m.role === "assistant").length}`); return h.hang(context, _options as never); };
+  try {
+    h.faux.setResponses([quota, works] as never);
+    await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }, { id: "two", task: "do" }] }, undefined, undefined, h.ctx);
+    await until(() => seen.length === 2);
+    assert.deepEqual(seen, ["run", "alt:0"], "the rerun on b/alt does not see the failed answer");
+    await until(() => h.state.notes.some((note) => /Orchestrator executor: b\/run → b\/alt \(model_error: "insufficient_quota/.test(note)));
+    assert.ok(!h.state.sent.some((message) => /^\[plan review\]/.test(message.content)), "the planner is not asked to review");
+    assert.match(await done("one"), /two/, "the switched executor records its steps on the same plan");
+    // A new plan whose runs fail on both models: with none left the plan goes back to the planner, naming them.
+    h.faux.setResponses([quota, quota] as never);
+    seen.length = 0;
+    await h.tools.orchestrator_plan.execute("t", { goal: "g2", steps: [{ id: "only", task: "do" }] }, undefined, undefined, h.ctx);
+    await until(() => h.state.sent.some((message) => /^\[plan review\] The executor stopped/.test(message.content)));
+    const stopped = h.state.sent.find((message) => /^\[plan review\] The executor stopped/.test(message.content))!.content;
+    assert.match(stopped, /insufficient_quota[\s\S]*Models tried: b\/run, b\/alt; no other model of their levels is left\./);
+    assert.deepEqual(seen, ["run", "alt"]);
+  } finally { unregister(); await h.run("off"); await h.close(); }
 });

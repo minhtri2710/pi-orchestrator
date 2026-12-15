@@ -1,8 +1,10 @@
 import { Type } from "typebox";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
+import type { JsonValue } from "@earendil-works/chord/json";
+import { fallbackModel, readLevels, TASK_LEVELS, type ResolvedLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
-import { defineExtension, defineSignal, defineTool, type CompactionSettings, type ConversationId, type EntryId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
+import { configure, ConversationBusy, defineExtension, defineSignal, defineTool, type CompactionSettings, type ConversationId, type EntryId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { SearchTools } from "@minhtri2710/pi-durable-shared/search-tools";
 import { holdWorkerMcp, releaseWorkerMcp, workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { holdWorkerCodemode, releaseWorkerCodemode, workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
@@ -135,8 +137,8 @@ export async function abortExecutor(runtime: DurableRuntime, ref: ExecutorRef) {
   await (await runtime.harness.conversation(ref.conversationId as ConversationId, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT);
 }
 
-/** How a run of the executor ended: with an answer, because it was aborted, or without one. */
-export type Outcome = { status: "done" | "aborted" | "failed"; text: string };
+/** How a run of the executor ended: with an answer, because it was aborted, or without one; a run that ended unanswered keeps its reason and detail. */
+export type Outcome = { status: "done" | "aborted" | "failed"; text: string; reason?: string; detail?: JsonValue };
 /** Waits for the run that the submission started. One watcher per submission in this process, however many starts or reloads ask. */
 export async function watchRun(runtime: DurableRuntime, ref: ExecutorRef, submissionId: number, stopContext: Context = BACKGROUND_CONTEXT): Promise<Outcome | undefined> {
   if (runtime.settling.has(submissionId)) return undefined;
@@ -151,13 +153,36 @@ export async function watchRun(runtime: DurableRuntime, ref: ExecutorRef, submis
       const entry = (await conversation?.entries({ minEntryId: settled.answer as EntryId, maxEntryId: settled.answer as EntryId }, 1, undefined, BACKGROUND_CONTEXT))?.items[0];
       return { status: "done", text: answerText(entry?.model) };
     }
-    if (settled.status === "unanswered") return { status: settled.reason === "aborted" ? "aborted" : "failed", text: String(settled.reason) + (settled.detail !== undefined ? ": " + JSON.stringify(settled.detail) : "") };
+    if (settled.status === "unanswered") return { status: settled.reason === "aborted" ? "aborted" : "failed", text: String(settled.reason) + (settled.detail !== undefined ? ": " + JSON.stringify(settled.detail) : ""), reason: settled.reason, ...(settled.detail !== undefined ? { detail: settled.detail } : {}) };
     return { status: "failed", text: "The executor ended without an answer" };
   } catch (error) {
     if (stopContext.abortSignal?.aborted) return undefined;
     return { status: "failed", text: error instanceof Error ? error.message : String(error) };
   }
   finally { runtime.settling.delete(submissionId); }
+}
+
+/**
+ * After the executor's run failed on its model with a transient error: in one commit, its conversation moves to the next
+ * model of the levels that list its model (`fallbackModel`), skipping `attempted`, and a continue reruns the turn there;
+ * the failed answer is not in the model context, and its transcript and the plan's recorded steps stay. The continue's
+ * submission and the model, the models tried when none is left, or undefined when its model is in no level or a run
+ * already goes on.
+ */
+export async function switchExecutorModel(runtime: DurableRuntime, ref: ExecutorRef, registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, attempted: readonly string[]): Promise<{ submissionId: number; next: ResolvedLevel; attempted: string[] } | { attempted: string[] } | undefined> {
+  const conversation = await runtime.harness.conversation(ref.conversationId as ConversationId, BACKGROUND_CONTEXT);
+  const current = conversation && (await conversation.agent(BACKGROUND_CONTEXT)).model;
+  if (!conversation || !current) return undefined;
+  const spec = current.provider + "/" + current.modelId, levels = readLevels();
+  if (!TASK_LEVELS.some((level) => levels[level]?.some((entry) => entry.model === spec))) return undefined;
+  const tried = [...new Set([...attempted, spec])], next = fallbackModel(levels, registry, current, tried);
+  if (!next) return { attempted: tried };
+  return await conversation.commit(async (tx) => {
+    let submissionId: number;
+    try { submissionId = await conversation.admit(tx, { type: "continue" }) as number; } catch (error) { if (error instanceof ConversationBusy) return undefined; throw error; }
+    await configure(tx, conversation.id, { model: { provider: next.provider, modelId: next.modelId }, ...(next.thinking ? { thinkingLevel: next.thinking } : {}) });
+    return { submissionId, next, attempted: tried };
+  }, BACKGROUND_CONTEXT);
 }
 
 /** What the executor did last: when its newest message landed and its newest tool call (name and a short preview of the arguments). */

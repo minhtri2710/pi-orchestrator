@@ -95,7 +95,7 @@ test("brief keeps one short sentence, and the status is markdown with one item p
 });
 
 test("invalid step transitions and premature finish fail closed", () => {
-  assert.throws(() => advancePlan(fixture(), "complete_step", "wrong"), /not running/);
+  assert.throws(() => advancePlan(fixture(), "complete_step", "1"), /^Error: Step 1 is not running; the running step is "one"$/, "an executor that passed a step's number learns the id to pass");
   assert.throws(() => advancePlan(fixture(), "finish"), /reviewed/);
 });
 
@@ -181,11 +181,13 @@ test("blockedTool keeps PLAN read-only, blocks the planner while an executor run
   for (const kind of ["plan", "execute", "direct", "review"] as const) for (const name of ["read", "bash"]) assert.equal(blockedTool(kind, name), undefined);
 });
 
-test("phaseNote frames plan steps as problems and orders the review by stakes", () => {
+test("phaseNote frames plan steps as problems, asks for a matching level, and orders the review by stakes", () => {
   assert.match(phaseNote("plan"), /problem, not a recipe[\s\S]*observable outcome[\s\S]*starting area[\s\S]*proposal the executor weighs/);
+  assert.match(phaseNote("plan"), /Choose level \(easy, medium or hard\) to match the plan's difficulty: with levels configured the executor runs on that level's first available model, and with no level, or none configured, on the configured executor\./);
   const review = phaseNote("review");
   assert.match(review, /\(1\) the result solves the user's original problem[\s\S]*\(2\) neither the plan's framing nor the executor's route drifted[\s\S]*\(3\) real bugs/);
   assert.match(review, /edge case as a risk note[\s\S]*instead of starting another fix loop/);
+  assert.match(review, /A verify check that What the executor ran shows exiting 0 is proven: rerun one only when its result is missing there or contradicts the executor's evidence/);
   assert.match(review, /orchestrator_review\(resume\) with a note: the executor keeps its context/);
 });
 
