@@ -328,7 +328,7 @@ export default function (pi: ExtensionAPI) {
     void abortExecutor(host, ref).catch((error) => ctx.ui.notify(`Orchestrator could not stop the executor (${error instanceof Error ? error.message : String(error)}); it may still be running.`, "warning"));
   }
 
-  const REVIEW_RULES = "Do not edit files or run commands that change anything: the executor works in this directory. Check the evidence against the goal and each step's verify criteria, in order of stakes: the result solves the user's original problem; neither the plan's framing nor the executor's route drifted from it; then real bugs, weighted by how likely and how harmful they are. Name a rare or theoretical edge case as a risk note in the evidence instead of starting another fix loop. A verify check that What the executor ran shows exiting 0 is proven: rerun one only when its result is missing there or contradicts the executor's evidence"; 
+  const REVIEW_RULES = "Do not edit files or run commands that change anything: the executor works in this directory. Check the evidence against the goal and each step's verify criteria, in order of stakes: the result solves the user's original problem; neither the plan's framing nor the executor's route drifted from it; then real bugs, weighted by how likely and how harmful they are. Name a rare or theoretical edge case as a risk note in the evidence instead of starting another fix loop. A verify check that What the executor ran shows exiting 0 is proven: rerun one only when its result is missing there or contradicts the executor's evidence.";
   /**
    * What the executor actually ran, from its conversation, for the planner to check its claims against: the newest bash
    * commands with exit status and the files it wrote. Empty when it cannot be read; a review never waits on it failing.
@@ -544,10 +544,10 @@ export default function (pi: ExtensionAPI) {
     catch (error) { if (plan === value) { advancePlan(value, "replan"); executionApproved = false; await settle(ctx); } throw error; }
     if (gen !== generation || plan !== value || !enabled || !executionApproved) { void abortExecutor(host, ref).catch(() => {}); return; }
     value.executor = { ...ref, model: label };
-    // The executor runs once admitted: it is watched even when the save after it fails.
-    try { await settle(ctx); } finally { watchExecutor(ctx); }
     announced = "execute";
     pi.sendMessage({ customType: "pi-orchestrator", details: { title: `Executing plan · ${planLine(value)}` }, content: `${phaseNote("execute")}\n\nExecutor: ${label}. Its work: /orchestrator log.\n\n${planText(value)}`, display: true }, { triggerTurn: false });
+    // The executor runs once admitted: it is watched even when the save after it fails, and after the execute note so a fast failure's review message lands after it.
+    try { await settle(ctx); } finally { watchExecutor(ctx); }
   }
   // A section, not a returned systemPrompt: that would force the whole prompt and override other extensions' sections. The section is the same in every phase; a change of phase is told once, in a message after the conversation so far, so the cached prefix is never rewritten.
   pi.on("before_agent_start", async (event, ctx) => {

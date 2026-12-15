@@ -1285,3 +1285,20 @@ test("an executor whose run fails on its model with a transient error goes on in
     assert.deepEqual(seen, ["run", "alt"]);
   } finally { unregister(); await h.run("off"); await h.close(); }
 });
+
+test("an executor whose run fails immediately with no_model hands the plan back to review with the failure message after the execute note", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const getAll = h.ctx.modelRegistry.getAll;
+  // Simulate a model that resolves at plan time (find) yet is missing from the runtime's synced provider list (getAll).
+  h.ctx.modelRegistry.getAll = () => [];
+  try {
+    await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }] }, undefined, undefined, h.ctx);
+    await until(() => h.state.sent.some((message) => /^\[plan review\] The executor stopped/.test(message.content)));
+    const execIndex = h.state.sent.findIndex((message) => /Orchestrator EXECUTE phase/.test(message.content));
+    const reviewIndex = h.state.sent.findIndex((message) => /^\[plan review\] The executor stopped/.test(message.content));
+    assert.ok(execIndex >= 0 && reviewIndex > execIndex, "the execute note lands before the review message");
+    assert.match(h.state.sent[reviewIndex]!.content, /no_model/);
+    await h.run("status");
+    assert.match(h.state.notes.at(-1)!, /REVIEW · in review/);
+  } finally { h.ctx.modelRegistry.getAll = getAll; await h.run("off"); await h.close(); }
+});
