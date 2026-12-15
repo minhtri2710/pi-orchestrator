@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { writeConfig, type Config } from "./orchestrator-utils.ts";
+import { registerLevelsProvider } from "@minhtri2710/pi-durable-shared/levels";
 import { executorActivity, executorEvidence, executorInstructions, stepHandlers, type StepCall } from "./executor.ts";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 
@@ -1222,10 +1223,8 @@ test("closing the runtime gives back the worker MCP and codemode claims after th
   assert.deepEqual(held(), [false, false]);
 });
 
-test("a plan's level picks the executor from pi-utils.json levels, an explicit executor model wins, and an unset level keeps the configured executor", async () => {
-  const { writeFileSync, rmSync } = await import("node:fs");
-  const levelsFile = join(AGENT_DIR, "pi-utils.json");
-  writeFileSync(levelsFile, JSON.stringify({ levels: { hard: [{ model: "x/missing" }, { model: "s/locked" }, { model: "b/run", thinking: "high" }] } }));
+test("a plan's level picks the executor from the registered levels, an explicit executor model wins, and an unset level keeps the configured executor", async () => {
+  const unregister = registerLevelsProvider(() => ({ hard: [{ model: "x/missing" }, { model: "s/locked" }, { model: "b/run", thinking: "high" }] }));
   const h = await orchestratorHarness({ autoApprove: true });
   const auth = h.ctx.modelRegistry.hasConfiguredAuth;
   h.ctx.modelRegistry.hasConfiguredAuth = (model: { provider: string; id: string }) => model.id !== "locked";
@@ -1246,6 +1245,5 @@ test("a plan's level picks the executor from pi-utils.json levels, an explicit e
     assert.equal(unset.details.setup, undefined);
     assert.equal(unset.details.direct, true, "an unset level falls back to the configured executor, here none");
     await assert.rejects(record({ executor: { model: "x/missing" } }), /unknown or unauthenticated: x\/missing/);
-  } finally { h.ctx.modelRegistry.hasConfiguredAuth = auth; rmSync(levelsFile, { force: true }); await h.run("off"); await h.close(); }
+  } finally { h.ctx.modelRegistry.hasConfiguredAuth = auth; unregister(); await h.run("off"); await h.close(); }
 });
-
