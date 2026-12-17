@@ -31,7 +31,7 @@ const StepSchema = Type.Object({ action: Type.Union([Type.Literal("complete_step
 const PlanSchema = Type.Object({
   goal: Type.String({ minLength: 1, maxLength: 4000, description: "The user's original problem; the review checks the result against it" }),
   steps: Type.Array(Type.Object({ id: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 8000, description: "The problem this step solves and its observable outcome; a suggested fix is a proposal the executor weighs" }), files: Type.Optional(Type.Array(Type.String(), { maxItems: 100, description: "Starting area: the paths expected to change or worth reading first; not a lock" })), verify: Type.Optional(Type.Array(Type.String(), { maxItems: 20, description: "Commands or checks that prove the observable outcome" })), replanIf: Type.Optional(Type.Array(Type.String(), { maxItems: 20, description: "Findings that break the plan's premise and call for a replan" })) }), { minItems: 1, maxItems: 30 }),
-  level: Type.Optional(Type.Union(TASK_LEVELS.map((level) => Type.Literal(level)), { description: "The plan's difficulty: the executor runs on the first available model of this configured level; unset or none available: the configured executor" })),
+  level: Type.Optional(Type.Union(TASK_LEVELS.map((level) => Type.Literal(level)), { description: "The plan's difficulty: the executor runs on the least busy available model of this configured level; unset or none available: the configured executor" })),
   executor: Type.Optional(Type.Object({
     tools: Type.Optional(Type.Array(Type.String({ description: WORKER_TOOLS_DESCRIPTION }), { description: "The tools the executor has, besides orchestrator_step and code mode; omitted: every tool it has by default" })),
     model: Type.Optional(Type.String({ description: "provider/id for the executor of this plan, over level and the configured executor" })),
@@ -605,7 +605,7 @@ export default function (pi: ExtensionAPI) {
     return box;
   });
   pi.registerTool({
-    name: "orchestrator_plan", label: "Orchestrator Plan", exposure: "model-only", description: "Record a concrete plan; while plan mode is on, every change to files, even a small one, goes through it. Frame each step as a problem with an observable outcome, not a recipe. With auto-approval on (the default), it is approved at once and runs; with it off, the user must approve it through /orchestrator approve first. It runs on a separate executor when an executor role on another model or thinking level is configured, and otherwise directly in this session, which then executes each step itself and records it with orchestrator_step. Choose a separate executor's tools for this plan with executor.tools, for example read-only tools for a plan that only inspects; its model with level (the first available model of a configured difficulty level) or executor.model and executor.thinking.", parameters: PlanSchema, prepareArguments: parseJsonStringArguments(PlanSchema),
+    name: "orchestrator_plan", label: "Orchestrator Plan", exposure: "model-only", description: "Record a concrete plan; while plan mode is on, every change to files, even a small one, goes through it. Frame each step as a problem with an observable outcome, not a recipe. With auto-approval on (the default), it is approved at once and runs; with it off, the user must approve it through /orchestrator approve first. It runs on a separate executor when an executor role on another model or thinking level is configured, and otherwise directly in this session, which then executes each step itself and records it with orchestrator_step. Choose a separate executor's tools for this plan with executor.tools, for example read-only tools for a plan that only inspects; its model with level (the least busy available model of a configured difficulty level) or executor.model and executor.thinking.", parameters: PlanSchema, prepareArguments: parseJsonStringArguments(PlanSchema),
     promptGuidelines: [DELEGATION_ROUTING],
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_plan", (value) => recordedLine(value)),
@@ -614,7 +614,7 @@ export default function (pi: ExtensionAPI) {
       await ensureReady(ctx);
       // Checked before anything is recorded, so a bad setup records no plan and stops no executor.
       // The executor's model is settled here and stored with the plan, so approval, a restart and runsDirect all see one role: the
-      // planner's model over the level's first available one over the configured role; a thinking level alone keeps that role's model.
+      // planner's model over the level's least busy available one over the configured role; a thinking level alone keeps that role's model.
       const { tools: chosen, model: picked, thinking } = params.executor ?? {};
       if (picked) resolveModel(ctx.modelRegistry, picked);
       const level = picked ? undefined : resolveLevel(ctx.modelRegistry, params.level);

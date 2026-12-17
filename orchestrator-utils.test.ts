@@ -183,7 +183,8 @@ test("blockedTool keeps PLAN read-only, blocks the planner while an executor run
 
 test("phaseNote frames plan steps as problems, asks for a matching level, and orders the review by stakes", () => {
   assert.match(phaseNote("plan"), /problem, not a recipe[\s\S]*observable outcome[\s\S]*starting area[\s\S]*proposal the executor weighs/);
-  assert.match(phaseNote("plan"), /Choose level \(easy, medium or hard\) to match the plan's difficulty: with levels configured the executor runs on that level's first available model, and with no level, or none configured, on the configured executor\./);
+  assert.match(phaseNote("plan"), /Choose level \(easy, medium or hard\) to match the plan's difficulty: with levels configured the executor runs on that level's least busy available model, and with no level, or none configured, on the configured executor\./);
+  assert.match(phaseNote("direct"), /Do not hand a step to teamwork_workflow, run_workflow or swarm: this session already holds its context/, "a direct plan is not delegated again");
   const review = phaseNote("review");
   assert.match(review, /\(1\) the result solves the user's original problem[\s\S]*\(2\) neither the plan's framing nor the executor's route drifted[\s\S]*\(3\) real bugs/);
   assert.match(review, /edge case as a risk note[\s\S]*instead of starting another fix loop/);
