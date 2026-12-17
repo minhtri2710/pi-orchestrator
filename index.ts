@@ -18,7 +18,7 @@ import { ModelPicker } from "@minhtri2710/pi-durable-shared/model-picker";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { configureWorkerWarming, normalizeCacheWarmingSetting } from "@minhtri2710/pi-durable-shared/worker-warming";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
-import { isTransientModelError, resolveLevel, TASK_LEVELS } from "@minhtri2710/pi-durable-shared/levels";
+import { isTransientModelError, reportModelFallback, resolveLevel, TASK_LEVELS } from "@minhtri2710/pi-durable-shared/levels";
 import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
 import { gitDiff, openReviewPane, reviewNotesMessage } from "./pane.ts";
 
@@ -364,6 +364,8 @@ export default function (pi: ExtensionAPI) {
         const switched = await switchExecutorModel(host, ref, ctx.modelRegistry, owner.executor.attemptedModels ?? []);
         if (gen !== generation || plan !== owner || owner.executor?.submissionId !== id || !executionApproved) return;
         if (switched) owner.executor.attemptedModels = switched.attempted;
+        const fallback = { sessionId: ctx.sessionManager.getSessionId(), worker: `orchestrator executor of ${owner.id}`, from: owner.executor.model, reason: outcome.text || outcome.reason };
+        if (switched) reportModelFallback("submissionId" in switched ? { ...fallback, to: switched.next.spec } : { ...fallback, tried: switched.attempted });
         if (switched && "submissionId" in switched) {
           const from = owner.executor.model;
           Object.assign(owner.executor, { submissionId: switched.submissionId, model: switched.next.spec });

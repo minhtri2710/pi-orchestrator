@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { writeConfig, type Config } from "./orchestrator-utils.ts";
-import { registerLevelsProvider } from "@minhtri2710/pi-durable-shared/levels";
+import { onModelFallback, registerLevelsProvider, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
 import { executorActivity, executorEvidence, executorInstructions, stepHandlers, type StepCall } from "./executor.ts";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 
@@ -1275,6 +1275,7 @@ test("an executor whose run fails on its model with a transient error goes on in
   const seen: string[] = [];
   const quota = (_context: unknown, _options: unknown, _state: unknown, model: { id: string }) => { seen.push(model.id); return fauxAssistantMessage("", { stopReason: "error", errorMessage: "insufficient_quota: You exceeded your current quota" }); };
   const works = (context: any, _options: unknown, _state: unknown, model: { id: string }) => { seen.push(`${model.id}:${context.messages.filter((m: any) => m.role === "assistant").length}`); return h.hang(context, _options as never); };
+  const fallbacks: ModelFallback[] = [], stopFallbacks = onModelFallback((event) => fallbacks.push(event));
   try {
     h.faux.setResponses([quota, works] as never);
     await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }, { id: "two", task: "do" }] }, undefined, undefined, h.ctx);
@@ -1282,6 +1283,7 @@ test("an executor whose run fails on its model with a transient error goes on in
     assert.deepEqual(seen, ["run", "alt:0"], "the rerun on b/alt does not see the failed answer");
     await until(() => h.state.notes.some((note) => /Orchestrator executor: b\/run → b\/alt \(model_error: "insufficient_quota/.test(note)));
     assert.ok(!h.state.sent.some((message) => /^\[plan review\]/.test(message.content)), "the planner is not asked to review");
+    assert.deepEqual(fallbacks.map(({ reason, worker, ...event }) => ({ ...event, worker: /^orchestrator executor of plan-/.test(worker), reason: /insufficient_quota/.test(reason) })), [{ sessionId: h.ctx.sessionManager.getSessionId(), from: "b/run", to: "b/alt", worker: true, reason: true }], "the planner's session hears of the switch");
     assert.match(await done("one"), /two/, "the switched executor records its steps on the same plan");
     // A new plan whose runs fail on both models: with none left the plan goes back to the planner, naming them.
     h.faux.setResponses([quota, quota] as never);
@@ -1291,7 +1293,8 @@ test("an executor whose run fails on its model with a transient error goes on in
     const stopped = h.state.sent.find((message) => /^\[plan review\] The executor stopped/.test(message.content))!.content;
     assert.match(stopped, /insufficient_quota[\s\S]*Models tried: b\/run, b\/alt; no other model of their levels is left\./);
     assert.deepEqual(seen, ["run", "alt"]);
-  } finally { unregister(); await h.run("off"); await h.close(); }
+    assert.deepEqual(fallbacks.slice(1).map((event) => [event.from, event.to, event.tried]), [["b/run", "b/alt", undefined], ["b/alt", undefined, ["b/run", "b/alt"]]], "and of running out of models");
+  } finally { stopFallbacks(); unregister(); await h.run("off"); await h.close(); }
 });
 
 test("an executor whose run fails immediately with no_model hands the plan back to review with the failure message after the execute note", async () => {
