@@ -560,7 +560,7 @@ export default function (pi: ExtensionAPI) {
     const kind = phaseOf(plan, executionApproved);
     if (kind === announced) return;
     announced = kind;
-    return { message: { customType: "pi-orchestrator", content: phaseNote(kind), display: false } };
+    return { message: { customType: "pi-orchestrator", content: plan ? `${phaseNote(kind)}\n\n[orchestrator checkpoint] ${planSituation(plan, executionApproved)}\n\n${planText(plan)}` : phaseNote(kind), display: false } };
   });
   // Blocks edit/write in PLAN, and for the planner while the executor works or the plan is in review; a plan running directly in the session may edit. Pi fires tool_call for codemode nested calls too; the executor runs in its own durable runtime and never passes here. The tool list is not touched (cached prefix).
   pi.on("tool_call", (event) => {
@@ -586,8 +586,10 @@ export default function (pi: ExtensionAPI) {
     goalStatus(ctx);
     pi.sendMessage({ customType: "pi-orchestrator", details: { title: `Goal audit ${goal.rounds}/${GOAL_MAX_ROUNDS}` }, content: goalAuditPrompt(goal.task, goal.rounds), display: true }, { deliverAs: "followUp", triggerTurn: true });
   });
-  // A compaction may summarize the message that told the phase away, so the next turn tells it again.
+  // A compaction may summarize the message that told the phase away, and another model may not have followed the plan's
+  // messages: the next turn tells the phase again, with a checkpoint of the plan built from its state at that moment.
   pi.on("session_compact", () => { announced = undefined; });
+  pi.on("model_select", () => { announced = undefined; });
   // The model reads `content`; the screen shows the title, and the whole plan once expanded. A message without a title keeps Pi's own rendering.
   pi.registerMessageRenderer<{ title?: string }>("pi-orchestrator", (message, { expanded, outputPad, keyHint }, theme) => {
     const title = message.details?.title && plain(message.details.title);

@@ -703,11 +703,19 @@ test("the model is told each phase once, and the prompt section is the same in e
     const executing = await beforeRequest(h);
     assert.equal(executing.note, undefined, "the message that started execution already named the phase");
     await h.handlers.session_compact({}, h.ctx);
-    assert.match((await beforeRequest(h)).note!, /EXECUTE phase/, "a compaction may drop the note, so it is told again");
+    const told = (await beforeRequest(h)).note!;
+    assert.match(told, /EXECUTE phase/, "a compaction may drop the note, so it is told again");
+    assert.match(told, /\[orchestrator checkpoint\] Plan \S+ \(0\/\d+ done · ● one\) is executing/, "with where the plan stands now");
+    assert.match(told, /\[running\] one: /, "and the running step's task");
+    assert.equal((await beforeRequest(h)).note, undefined, "once");
+    await h.handlers.model_select({}, h.ctx);
+    assert.match((await beforeRequest(h)).note!, /EXECUTE phase[\s\S]*\[orchestrator checkpoint\]/, "another model is told too");
     await done("one");
     await h.handlers.session_compact({}, h.ctx);
     const review = await beforeRequest(h);
     assert.match(review.note!, /REVIEW phase/);
+    assert.match(review.note!, /\[orchestrator checkpoint\] Plan \S+ \(\d+\/\d+ done · review\) is in review and every step is done/, "the checkpoint is the plan's state now, not the one told before");
+    assert.doesNotMatch(review.note!, /\[running\]/);
     assert.ok(first.section && [executing.section, review.section].every((section) => section === first.section), "the section never changes");
   } finally { await h.run("off"); await h.close(); }
 });
