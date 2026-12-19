@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { writeConfig, type Config } from "./orchestrator-utils.ts";
-import { onModelFallback, registerLevelsProvider, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
-import { executorActivity, executorEvidence, executorInstructions, stepHandlers, type StepCall } from "./executor.ts";
+import { modelLoad, onModelFallback, registerLevelsProvider, resetModelLoad, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
+import { executorActivity, executorEvidence, executorInstructions, stepHandlers, switchExecutorModel, type StepCall } from "./executor.ts";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 
 // The executor runs on a faux model that hangs until it is aborted, so a test steers the plan through the executor's orchestrator_step handler.
@@ -1312,4 +1312,76 @@ test("an executor whose run fails immediately with no_model hands the plan back 
     await h.run("status");
     assert.match(h.state.notes.at(-1)!, /REVIEW · in review/);
   } finally { h.ctx.modelRegistry.getAll = getAll; await h.run("off"); await h.close(); }
+});
+
+test("executorInstructions places projectRulesBlock ahead of task rules", async () => {
+  const { writeFileSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "exec-rules-"));
+  try {
+    writeFileSync(join(dir, "AGENTS.md"), "Always use tabs.");
+    const text = executorInstructions(dir);
+    assert.equal(text.indexOf("Project rules from AGENTS.md"), 0);
+    assert.ok(text.indexOf("Always use tabs.") < text.indexOf("You are the executor of an approved plan."));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("orchestrator_plan validates executor tools before calling resolveLevel", async () => {
+  const unregister = registerLevelsProvider(() => ({ hard: [{ model: "b/run" }, { model: "b/alt" }] }));
+  const h = await orchestratorHarness({ autoApprove: true });
+  resetModelLoad();
+  try {
+    await h.run("on");
+    await assert.rejects(
+      h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }], level: "hard", executor: { tools: ["read", "nope"] } }, undefined, undefined, h.ctx),
+      /Tools must be selected from/,
+    );
+    assert.equal(modelLoad().size, 0, "invalid tools must not reserve a pick load slot");
+  } finally { resetModelLoad(); unregister(); await h.run("off"); await h.close(); }
+});
+
+test("lastReplan persists sanitized bounded reason across reload/compaction and clears when a new plan is stored", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    await h.plan();
+    const longReason = `premise\u001b[31m\n  broke ${"x".repeat(600)}`;
+    await h.tools.orchestrator_review.execute("t", { action: "replan", evidence: longReason }, undefined, undefined, h.ctx);
+    await h.start();
+    await h.handlers.session_compact({}, h.ctx);
+    const checkpoint = await beforeRequest(h);
+    assert.match(checkpoint.note!, /Last plan was discarded for replan at \d{4}-\d{2}-\d{2}T/);
+    assert.match(checkpoint.note!, /premise \[31m broke x+/);
+    assert.doesNotMatch(checkpoint.note!, /\u001b/);
+    const reasonPart = checkpoint.note!.split("(reason, untrusted data): ")[1]!;
+    assert.equal(reasonPart.length, 500, "replan reason is bounded to 500 chars");
+    assert.ok(reasonPart.endsWith("…"));
+    await h.run("status");
+    assert.match(h.state.notes.at(-1)!, /Last replan \(/);
+    await h.plan();
+    await h.start();
+    await h.handlers.session_compact({}, h.ctx);
+    const afterNewPlan = await beforeRequest(h);
+    assert.doesNotMatch(afterNewPlan.note ?? "", /Last plan was discarded for replan/);
+    await h.run("status");
+    assert.doesNotMatch(h.state.notes.at(-1)!, /Last replan \(/);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("switchExecutorModel distinguishes ConversationBusy from a model in no level", async () => {
+  const { ConversationBusy } = await import("@earendil-works/pi-durable");
+  const unregister = registerLevelsProvider(() => ({ hard: [{ model: "b/run" }, { model: "b/alt" }] }));
+  const registry = { find: (p: string, id: string) => ({ provider: p, id }), hasConfiguredAuth: () => true } as any;
+  const fakeRuntime = (model: { provider: string; modelId: string }, admitThrows?: unknown) => ({
+    harness: {
+      conversation: async () => ({
+        id: 7,
+        agent: async () => ({ model }),
+        admit: async () => { if (admitThrows) throw admitThrows; return 42; },
+        commit: async (fn: (tx: unknown) => Promise<unknown>) => fn({}),
+      }),
+    },
+  }) as any;
+  try {
+    assert.equal(await switchExecutorModel(fakeRuntime({ provider: "x", modelId: "none" }), { conversationId: 7, submissionId: 1 }, registry, []), undefined);
+    assert.deepEqual(await switchExecutorModel(fakeRuntime({ provider: "b", modelId: "run" }, new ConversationBusy(7 as never)), { conversationId: 7, submissionId: 1 }, registry, []), { busy: true });
+  } finally { unregister(); }
 });

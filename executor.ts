@@ -84,6 +84,7 @@ export async function closeRuntime(ctx: ExtensionContext) {
 /** What the executor is told once, with the plan: its role and the rules that keep it to the running step. */
 export function executorInstructions(cwd: string) {
   return [
+    projectRulesBlock(cwd),
     "You are the executor of an approved plan. A planner in another session wrote it and reviews your work.",
     JUDGMENT,
     "You own each step's problem, not only its wording: the task says what must be true when you are done, and a fix it suggests is a proposal. Take the simplest reversible route that fully solves it.",
@@ -96,7 +97,6 @@ export function executorInstructions(cwd: string) {
     "7. " + NO_WEAKENING + " A test that is wrong is a replan.",
     "8. When a command fails, read its output and change the approach; never rerun it unchanged. When the same verification command fails twice on one step, stop trying variations: call orchestrator_step(replan) with the command, both outputs and what you tried. Do the same when an API or assumption the plan relies on turns out different.",
     "9. Cite files in evidence as repo-relative paths with 1-based line numbers (src/a.ts:42), and name the exact commands you ran with their exit status.",
-    projectRulesBlock(cwd),
   ].filter(Boolean).join("\n");
 }
 
@@ -165,11 +165,12 @@ export async function watchRun(runtime: DurableRuntime, ref: ExecutorRef, submis
 /**
  * After the executor's run failed on its model with a transient error: in one commit, its conversation moves to the next
  * model of the levels that list its model (`fallbackModel`), skipping `attempted`, and a continue reruns the turn there;
- * the failed answer is not in the model context, and its transcript and the plan's recorded steps stay. The continue's
- * submission and the model, the models tried when none is left, or undefined when its model is in no level or a run
- * already goes on.
+ * the failed answer is not in the model context, and its transcript and the plan's recorded steps stay. Returns the continue's
+ * submission and the model, the models tried when none is left, `{ busy: true }` when a run already goes on, or undefined
+ * when the conversation or model is missing or its model is in no level.
  */
-export async function switchExecutorModel(runtime: DurableRuntime, ref: ExecutorRef, registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, attempted: readonly string[]): Promise<{ submissionId: number; next: ResolvedLevel; attempted: string[] } | { attempted: string[] } | undefined> {
+export type SwitchExecutorResult = { submissionId: number; next: ResolvedLevel; attempted: string[] } | { attempted: string[] } | { busy: true };
+export async function switchExecutorModel(runtime: DurableRuntime, ref: ExecutorRef, registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, attempted: readonly string[]): Promise<SwitchExecutorResult | undefined> {
   const conversation = await runtime.harness.conversation(ref.conversationId as ConversationId, BACKGROUND_CONTEXT);
   const current = conversation && (await conversation.agent(BACKGROUND_CONTEXT)).model;
   if (!conversation || !current) return undefined;
@@ -179,7 +180,7 @@ export async function switchExecutorModel(runtime: DurableRuntime, ref: Executor
   if (!next) return { attempted: tried };
   return await conversation.commit(async (tx) => {
     let submissionId: number;
-    try { submissionId = await conversation.admit(tx, { type: "continue" }) as number; } catch (error) { if (error instanceof ConversationBusy) return undefined; throw error; }
+    try { submissionId = await conversation.admit(tx, { type: "continue" }) as number; } catch (error) { if (error instanceof ConversationBusy) return { busy: true as const }; throw error; }
     await configure(tx, conversation.id, { model: { provider: next.provider, modelId: next.modelId }, ...(next.thinking ? { thinkingLevel: next.thinking } : {}) });
     return { submissionId, next, attempted: tried };
   }, BACKGROUND_CONTEXT);
