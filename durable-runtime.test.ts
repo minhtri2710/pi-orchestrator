@@ -1385,3 +1385,42 @@ test("switchExecutorModel distinguishes ConversationBusy from a model in no leve
     assert.deepEqual(await switchExecutorModel(fakeRuntime({ provider: "b", modelId: "run" }, new ConversationBusy(7 as never)), { conversationId: 7, submissionId: 1 }, registry, []), { busy: true });
   } finally { unregister(); }
 });
+
+test("startExecution failure reconciles mode back to PLAN and logs flushDurableUsage failures without breaking settle", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const origError = console.error;
+  const logged: string[] = [];
+  console.error = (...args: unknown[]) => { logged.push(args.map(String).join(" ")); };
+  try {
+    await h.run("on");
+    await h.start();
+    const runtime = await getDurableRuntime(h.ctx, "pi-orchestrator");
+    const origCreate = runtime.harness.createConversation.bind(runtime.harness);
+    (runtime.harness as any).createConversation = async () => { throw new Error("executor spawn boom"); };
+    try {
+      await assert.rejects(
+        h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }] }, undefined, undefined, h.ctx),
+        /executor spawn boom/,
+      );
+    } finally {
+      (runtime.harness as any).createConversation = origCreate;
+    }
+    const blocked = await h.handlers.tool_call({ toolName: "edit" }, h.ctx);
+    assert.match(blocked?.reason ?? "", /PLAN phase/, "reconcileMode restores PLAN tool gating after startExecution fails");
+    await h.run("status");
+    assert.match(h.state.notes.at(-1)!, /PLAN/);
+
+    // Simulate a flushDurableUsage rejection during settle via a throwing runtime.models getter.
+    const desc = Object.getOwnPropertyDescriptor(runtime, "models")!;
+    Object.defineProperty(runtime, "models", { configurable: true, get() { throw new Error("models boom"); } });
+    try {
+      await h.run("off");
+    } finally {
+      Object.defineProperty(runtime, "models", desc);
+    }
+    assert.ok(logged.some((line) => line.includes("pi-orchestrator: failed to flush durable usage:") && line.includes("models boom")), `expected usage flush error log, got: ${JSON.stringify(logged)}`);
+  } finally {
+    console.error = origError;
+    await h.close();
+  }
+});

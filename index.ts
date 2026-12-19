@@ -394,7 +394,7 @@ export default function (pi: ExtensionAPI) {
   /** Saves the state and shows it; the session itself stays on its own model, the planner, whatever the phase. */
   async function settle(ctx: ExtensionContext) {
     loadConfig(ctx);
-    if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {});
+    if (runtime) await flushDurableUsage(runtime, pi, "executor").catch((error) => { console.error("pi-orchestrator: failed to flush durable usage:", error instanceof Error ? error.message : String(error)); });
     try { showFooter(ctx); } finally { await saveState(); }
   }
 
@@ -554,7 +554,7 @@ export default function (pi: ExtensionAPI) {
     executionApproved = true; reconcileMode();
     let ref: ExecutorRef;
     try { ref = await startExecutor(host, ctx.cwd, settings, `Execute the approved plan now. Current step: ${next?.id ?? "none"}. Record each verified step with orchestrator_step.\n\n${planText(value)}`, `plan-${value.id}`, onStep); }
-    catch (error) { if (plan === value) { advancePlan(value, "replan"); executionApproved = false; await settle(ctx); } throw error; }
+    catch (error) { if (plan === value) { advancePlan(value, "replan"); executionApproved = false; reconcileMode(); await settle(ctx); } throw error; }
     if (gen !== generation || plan !== value || !enabled || !executionApproved) { void abortExecutor(host, ref).catch(() => {}); return; }
     value.executor = { ...ref, model: label };
     announced = "execute";
