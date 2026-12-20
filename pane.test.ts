@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
 import { diffLines, gitDiff, openReviewPane, reviewNotesMessage, type DiffResult, type ReviewChoice } from "./pane.ts";
 import type { Plan } from "./orchestrator-utils.ts";
 
@@ -17,11 +17,11 @@ const DOWN = "\x1b[B", ESC = "\x1b", ENTER = "\r";
 const screen = (lines: string[]) => lines.join("\n");
 
 /** Opens the pane on a fake TUI; `body` drives it, and the pane's choice comes back. */
-async function drive(source: Partial<Parameters<typeof openReviewPane>[1]>, body: (pane: any) => Promise<void> | void) {
+async function drive(source: Partial<Parameters<typeof openReviewPane>[1]>, body: (pane: any) => Promise<void> | void, rows = 40) {
   let renders = 0;
   const ctx = { ui: { custom: (factory: Function) => new Promise<ReviewChoice>((resolve) => {
     let finished = false;
-    const pane = factory({ terminal: { rows: 40 }, requestRender: () => { renders++; } }, { fg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), (choice: ReviewChoice) => { finished = true; resolve(choice); });
+    const pane = factory({ terminal: { rows }, requestRender: () => { renders++; } }, { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), (choice: ReviewChoice) => { finished = true; resolve(choice); });
     void Promise.resolve(body(pane)).then(() => { if (!finished) { pane.dispose(); resolve("left open" as never); } });
   }) } };
   const notes = source.notes ?? new Map<string, string>();
@@ -71,6 +71,30 @@ test("n edits the selected step's note inline: Enter saves, an empty one removes
     assert.match(screen(pane.render(120)), /Note removed from parse\./);
   });
   assert.deepEqual([...notes], [["lex", "split tokens by kind"]]);
+});
+
+test("focus reaches the note being edited, set before or after it opens", async () => {
+  await drive({}, (pane) => {
+    pane.focused = true;
+    pane.handleInput("n");
+    assert.ok(screen(pane.render(120)).includes(CURSOR_MARKER));
+    pane.focused = false;
+    assert.ok(!screen(pane.render(120)).includes(CURSOR_MARKER));
+  });
+});
+
+test("a body taller than the pane shows its window in the rule", async () => {
+  const diff = async (): Promise<DiffResult> => ({ stat: "", diff: Array.from({ length: 30 }, (_, i) => `+line ${i}`).join("\n"), untracked: [] });
+  await drive({ diff }, async (pane) => {
+    pane.handleInput("d");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const lines = pane.render(120);
+    assert.ok(lines.length <= 18, "the pane fits the terminal");
+    const [, from, to, total] = screen(lines).match(/Git diff · lines (\d+)-(\d+)\/(\d+)/)!.map(Number);
+    assert.deepEqual([from, total], [1, 31], "30 patch lines after the stat's blank line");
+    pane.handleInput("\x1b[6~");
+    assert.match(screen(pane.render(120)), new RegExp(`lines ${to + 1}-`));
+  }, 20);
 });
 
 test("a then y approves, any other key backs out; a plan not awaiting approval refuses", async () => {

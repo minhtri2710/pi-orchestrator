@@ -1,5 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Input, matchesKey, replaceControlCharacters, SelectList, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { Input, matchesKey, replaceControlCharacters, SelectList, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { paneFrame } from "@minhtri2710/pi-durable-shared/pane-frame";
 import { clause, planLine, type Plan, type Step } from "./orchestrator-utils.ts";
 
 /** The working tree's changes as /orchestrator review shows them: `git diff --stat HEAD`, `git diff HEAD`, and files git does not track yet. */
@@ -12,7 +13,7 @@ export type DiffResult = { stat: string; diff: string; untracked: string[] } | {
 export type ReviewSource = { plan: Plan; status: string; canApprove: boolean; notes: Map<string, string>; diff(): Promise<DiffResult> };
 /** approve: the user approved the plan and it should run; send: the notes go back to the planner. */
 export type ReviewChoice = "approve" | "send" | undefined;
-type Theme = { fg(color: string, text: string): string };
+type Theme = { fg(color: string, text: string): string; bg(color: string, text: string): string };
 
 const MARK = { done: "\u2713", running: "\u25cf", pending: "\u25cb" } as const;
 const NOTE_MARK = "\u270e";
@@ -90,7 +91,7 @@ export async function openReviewPane(ctx: ExtensionContext, source: ReviewSource
   const { plan, notes } = source;
   return ctx.ui.custom<ReviewChoice>((tui, theme: Theme, keybindings, done) => {
     let selected = Math.max(0, plan.steps.findIndex((step) => step.status === "running"));
-    let view: "plan" | "diff" = "plan", scroll = 0, viewport = 1, confirming = false, note = "", closed = false;
+    let view: "plan" | "diff" = "plan", scroll = 0, viewport = 1, confirming = false, note = "", closed = false, focused = false;
     let diff: DiffResult | undefined, diffLoading = false;
     let editing: { id: string; input: Input } | undefined;
     const listTheme = {
@@ -123,17 +124,18 @@ export async function openReviewPane(ctx: ExtensionContext, source: ReviewSource
     const finish = (choice: ReviewChoice) => { closed = true; done(choice); };
     const keys = (id: Parameters<typeof keybindings.getKeys>[0]) => keybindings.getKeys(id).join("/");
     return {
+      // Focus goes to the note being edited, whose Input then marks the hardware cursor for IME candidate windows.
+      get focused() { return focused; },
+      set focused(value: boolean) {
+        focused = value;
+        if (editing) editing.input.focused = value;
+      },
       render(width: number): string[] {
-        const inner = Math.max(1, width - 4);
-        const border = (text: string) => theme.fg("borderAccent", text);
-        const row = (text: string) => `${border("\u2502")} ${truncateToWidth(text, inner, "\u2026", true)} ${border("\u2502")}`;
-        const rule = (label = "") => border(`\u251c${label ? `\u2500 ${label} ` : ""}${"\u2500".repeat(Math.max(0, inner + 2 - (label ? visibleWidth(label) + 3 : 0)))}\u2524`);
-        const title = truncateToWidth(clean(`Plan review \u00b7 ${plan.id} \u00b7 ${source.status} \u00b7 ${planLine(plan)}${noted() ? ` \u00b7 ${noted()} note${noted() === 1 ? "" : "s"}` : ""}`), Math.max(1, inner - 1), "\u2026");
-        const top = [`${border("\u256d\u2500 ")}${theme.fg("accent", title)}${border(` ${"\u2500".repeat(Math.max(0, inner - visibleWidth(title) - 1))}\u256e`)}`];
+        const frame = paneFrame(width, theme), { inner, rule } = frame, row = (text: string) => frame.row(text);
+        const top = [frame.top(clean(`Plan review \u00b7 ${plan.id} \u00b7 ${source.status} \u00b7 ${planLine(plan)}${noted() ? ` \u00b7 ${noted()} note${noted() === 1 ? "" : "s"}` : ""}`))];
         for (const line of wrapTextWithAnsi(theme.fg("muted", clean(`Goal: ${plan.goal}`)), inner).slice(0, 3)) top.push(row(line));
         top.push(...list.render(inner).map(row));
         const step = plan.steps[selected];
-        top.push(rule(view === "diff" ? "Git diff" : `Step ${selected + 1}/${plan.steps.length}`));
         const bottom = [rule()];
         if (note) bottom.push(row(theme.fg("dim", clean(note))));
         if (editing) bottom.push(...editing.input.render(inner).map(row));
@@ -142,17 +144,21 @@ export async function openReviewPane(ctx: ExtensionContext, source: ReviewSource
         else if (confirming) hint = theme.fg("warning", "Approve the plan and run it? y approves \u00b7 any other key goes back");
         else hint = theme.fg("dim", [`${keys("tui.select.up")}/${keys("tui.select.down")} step`, `${keys("tui.select.pageUp")}/${keys("tui.select.pageDown")} scroll`, view === "diff" ? "d plan" : "d git diff", "n note", source.canApprove ? "a approve" : "", noted() ? "s send notes" : "", `${keys("tui.select.cancel")} close`].filter(Boolean).join(" \u00b7 "));
         bottom.push(...wrapTextWithAnsi(hint, inner).map(row));
-        bottom.push(border(`\u2570${"\u2500".repeat(inner + 2)}\u256f`));
+        bottom.push(frame.bottom());
         const wrap = (text: string, tone: string) => wrapTextWithAnsi(clean(text), inner).map((line) => tone === "text" ? line : theme.fg(tone, line));
         const shown = view === "diff"
           ? diffLines(diff).flatMap((line) => line.text ? wrap(line.text, line.tone) : [""])
           : step ? stepDetail(step, selected, notes.get(step.id)).flatMap((line) => wrap(line.text, line.tone)) : [];
-        // An overlay renders outside the layout pass that clips, so the body is windowed here, in the rows left over.
+        // An overlay renders outside the layout pass that clips, so the body is windowed here, in the rows left over
+        // after the body's rule.
         const height = Math.min(Math.floor(tui.terminal.rows * 0.9), tui.terminal.rows - 2 * OVERLAY_MARGIN);
-        const room = Math.max(0, Math.min(shown.length, height - top.length - bottom.length));
+        const room = Math.max(0, Math.min(shown.length, height - top.length - 1 - bottom.length));
         viewport = Math.max(1, room);
         scroll = Math.max(0, Math.min(scroll, shown.length - room));
-        return [...top, ...Array.from({ length: room }, (_, index) => row(shown[scroll + index] ?? "")), ...bottom];
+        // Where the window is, once the body does not fit.
+        const position = room > 0 && room < shown.length ? `lines ${scroll + 1}-${scroll + room}/${shown.length}` : "";
+        const label = [view === "diff" ? "Git diff" : `Step ${selected + 1}/${plan.steps.length}`, position].filter(Boolean).join(" \u00b7 ");
+        return [...top, rule(label), ...Array.from({ length: room }, (_, index) => row(shown[scroll + index] ?? "")), ...bottom];
       },
       handleInput(data: string): void {
         if (editing) {
@@ -181,7 +187,7 @@ export async function openReviewPane(ctx: ExtensionContext, source: ReviewSource
             editing = undefined; rebuild(); tui.requestRender();
           };
           input.onEscape = () => { editing = undefined; tui.requestRender(); };
-          input.focused = true;
+          input.focused = focused;
           editing = { id, input };
         } else if (matchesKey(data, "a")) {
           if (source.canApprove) confirming = true; else note = "This plan is not waiting for approval.";
@@ -194,5 +200,5 @@ export async function openReviewPane(ctx: ExtensionContext, source: ReviewSource
       invalidate() { list.invalidate(); },
       dispose() { closed = true; },
     };
-  }, { overlay: true, overlayOptions: { anchor: "center", width: "80%", minWidth: 60, maxHeight: "90%", margin: OVERLAY_MARGIN } });
+  }, { overlay: true, overlayOptions: { anchor: "center", width: "80%", minWidth: 60, maxHeight: "90%", margin: OVERLAY_MARGIN }, blocked: { kind: "question", message: "Review orchestrator plan" } });
 }
