@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { Type } from "typebox";
-import { DynamicBorder, FooterComponent, getAgentDir, getMarkdownTheme, getSettingsListTheme, type ExtensionAPI, type ExtensionContext, type ThemeColor } from "@earendil-works/pi-coding-agent";
+import { DynamicBorder, FooterComponent, getAgentDir, getMarkdownTheme, getSelectListTheme, getSettingsListTheme, type ExtensionAPI, type ExtensionContext, type ThemeColor } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Markdown, replaceControlCharacters, SettingsList, Text, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -96,7 +96,7 @@ class ModelsView implements Component {
     const rowFields = (row: ModelRow) => {
       if (row === "auto" || row === "default") return { values: ["on", "off"] };
       if (row.endsWith("thinking")) return { values: THINKING_VALUES };
-      return { submenu: (current: string, close: (value?: string) => void) => new ModelPicker(["off", ...(current === "off" || models.includes(current) ? models : [current, ...models])], close, current) };
+      return { submenu: (current: string, close: (value?: string) => void) => new ModelPicker(["off", ...(current === "off" || models.includes(current) ? models : [current, ...models])], getSelectListTheme(), close, current) };
     };
     const items = MODEL_ROWS.map((row) => ({
       id: row, label: ROW_LABEL[row], currentValue: rowValue(config, row),
@@ -548,7 +548,7 @@ export default function (pi: ExtensionAPI) {
     }
     syncRuntimeModels(host, ctx.modelRegistry);
     const { settings, label } = executorSettings(ctx, value);
-    if (value.setup?.tools) settings.tools = await selectWorkerTools(value.setup.tools);
+    if (value.setup?.tools) settings.tools = await selectWorkerTools(value.setup.tools, getAgentDir());
     approvePlan(value);
     const next = value.steps.find((step) => step.status === "running");
     executionApproved = true; reconcileMode();
@@ -632,7 +632,7 @@ export default function (pi: ExtensionAPI) {
       // planner's model over the level's least busy available one over the configured role; a thinking level alone keeps that role's model.
       const { tools: chosen, model: picked, thinking } = params.executor ?? {};
       if (picked) resolveModel(ctx.modelRegistry, picked);
-      if (chosen) await selectWorkerTools(chosen);
+      if (chosen) await selectWorkerTools(chosen, getAgentDir());
       const level = picked ? undefined : resolveLevel(ctx.modelRegistry, params.level);
       const model = picked ?? level?.spec ?? (thinking ? config.executor?.model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined) : undefined);
       const effort = thinking ?? level?.thinking;

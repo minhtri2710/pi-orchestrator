@@ -1,11 +1,11 @@
 import { Type } from "typebox";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
-import type { ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionContext, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { fallbackModel, readLevels, TASK_LEVELS, type ResolvedLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { configure, ConversationBusy, defineExtension, defineSignal, defineTool, type CompactionSettings, type ConversationId, type EntryId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
-import { SearchTools } from "@minhtri2710/pi-durable-shared/search-tools";
+import { searchTools } from "@minhtri2710/pi-durable-shared/search-tools";
 import { holdWorkerMcp, releaseWorkerMcp, workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { holdWorkerCodemode, releaseWorkerCodemode, workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
@@ -56,8 +56,8 @@ const guarded = processState("pi-orchestrator.guarded", () => ({ holder: undefin
 export async function openRuntime(ctx: ExtensionContext): Promise<DurableRuntime> {
   holdWorkerMcp(sessionHolder("pi-orchestrator", ctx)); holdWorkerCodemode(sessionHolder("pi-orchestrator", ctx));
   try {
-    const mcp = (await workerMcp()).extensions;
-    const extensions = [await workerCodingTools(), SearchTools, ...mcp, workerCodemode(), StepTools, ...(guards()?.extensions(HOST) ?? [])] as Extension<ToolRegistration>[];
+    const mcp = (await workerMcp(getAgentDir())).extensions;
+    const extensions = [await workerCodingTools(), searchTools(getAgentDir()), ...mcp, workerCodemode(), StepTools, ...(guards()?.extensions(HOST) ?? [])] as Extension<ToolRegistration>[];
     const runtime = await getDurableRuntime(ctx, "pi-orchestrator", extensions, { afterFailedRun: "continue" });
     if (!isOpen(ctx, "pi-orchestrator", runtime)) throw new Error("Durable orchestrator runtime closed");
     return runtime;
@@ -84,7 +84,7 @@ export async function closeRuntime(ctx: ExtensionContext) {
 /** What the executor is told once, with the plan: its role and the rules that keep it to the running step. */
 export function executorInstructions(cwd: string) {
   return [
-    projectRulesBlock(cwd),
+    projectRulesBlock(cwd, getAgentDir()),
     "You are the executor of an approved plan. A planner in another session wrote it and reviews your work.",
     JUDGMENT,
     "You own each step's problem, not only its wording: the task says what must be true when you are done, and a fix it suggests is a proposal. Take the simplest reversible route that fully solves it.",
@@ -106,7 +106,7 @@ const answerText = (model: readonly { content: unknown }[] | undefined) => (mode
 
 /** Creates the executor's conversation and gives it the plan as its first input. */
 export async function startExecutor(runtime: DurableRuntime, cwd: string, settings: ExecutorSettings, content: string, requestId: string, onStep?: StepHandler): Promise<ExecutorRef> {
-  const agent = await workerAgentOptions(runtime, { model: settings.model, thinkingLevel: settings.thinking, cwd, compaction: settings.compaction, codemode: settings.codemode, instructions: executorInstructions(cwd), ...(settings.tools ? { tools: settings.tools, extraTools: [stepTool] } : {}) });
+  const agent = await workerAgentOptions(runtime, { model: settings.model, thinkingLevel: settings.thinking, cwd, agentDir: getAgentDir(), compaction: settings.compaction, codemode: settings.codemode, instructions: executorInstructions(cwd), ...(settings.tools ? { tools: settings.tools, extraTools: [stepTool] } : {}) });
   const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent } as never, BACKGROUND_CONTEXT);
   const conversationId = conversation.id as number;
   if (onStep) setStepHandler(conversationId, onStep);
