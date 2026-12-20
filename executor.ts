@@ -6,14 +6,15 @@ import { fallbackModel, readLevels, TASK_LEVELS, type ResolvedLevel } from "@min
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { configure, ConversationBusy, defineExtension, defineSignal, defineTool, type CompactionSettings, type ConversationId, type EntryId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { searchTools } from "@minhtri2710/pi-durable-shared/search-tools";
-import { holdWorkerMcp, releaseWorkerMcp, workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
-import { holdWorkerCodemode, releaseWorkerCodemode, workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
+import { workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
+import { closeWorkerHost, holdWorkers, releaseWorkers } from "@minhtri2710/pi-durable-shared/worker-host";
+import { workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
 import { sessionHolder } from "@minhtri2710/pi-durable-shared/status";
 import { codemodeSection as codemodeSectionFor, decodeCodemodeCalls, JUDGMENT, NO_WEAKENING, projectRulesBlock, entryText, textOf, workerAgentOptions, type WorkerAgent } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { preview } from "./orchestrator-utils.ts";
-import { closeDurableRuntime, getDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { getDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 
 /**
  * The executor is a conversation of its own in the orchestrator's durable runtime, with the tools a swarm worker has.
@@ -54,14 +55,14 @@ const guarded = processState("pi-orchestrator.guarded", () => ({ holder: undefin
 
 /** Opens the session's runtime with the executor's tools installed; every caller uses this, since the settings apply when the runtime is created. */
 export async function openRuntime(ctx: ExtensionContext): Promise<DurableRuntime> {
-  holdWorkerMcp(sessionHolder("pi-orchestrator", ctx)); holdWorkerCodemode(sessionHolder("pi-orchestrator", ctx));
+  holdWorkers("pi-orchestrator", ctx);
   try {
     const mcp = (await workerMcp(getAgentDir())).extensions;
     const extensions = [await workerCodingTools(), searchTools(getAgentDir()), ...mcp, workerCodemode(), StepTools, ...(guards()?.extensions(HOST) ?? [])] as Extension<ToolRegistration>[];
     const runtime = await getDurableRuntime(ctx, "pi-orchestrator", extensions, { afterFailedRun: "continue" });
     if (!isOpen(ctx, "pi-orchestrator", runtime)) throw new Error("Durable orchestrator runtime closed");
     return runtime;
-  } catch (error) { await releaseWorkerMcp(sessionHolder("pi-orchestrator", ctx)); await releaseWorkerCodemode(sessionHolder("pi-orchestrator", ctx)); throw error; }
+  } catch (error) { await releaseWorkers("pi-orchestrator", ctx); throw error; }
 }
 
 /**
@@ -75,10 +76,7 @@ export function guardRuntime(ctx: ExtensionContext, runtime: DurableRuntime) {
 
 export async function closeRuntime(ctx: ExtensionContext) {
   if (guarded.holder === sessionHolder("pi-orchestrator", ctx)) { guarded.holder = undefined; guards()?.closed(HOST); }
-  // The runtime closes first: the executor's tools use the MCP connections and the sandbox until it has; a failed close still gives back the claims.
-  const [closed] = await Promise.allSettled([closeDurableRuntime(ctx, "pi-orchestrator")]);
-  const released = await Promise.allSettled([releaseWorkerMcp(sessionHolder("pi-orchestrator", ctx)), releaseWorkerCodemode(sessionHolder("pi-orchestrator", ctx))]);
-  for (const item of [closed, ...released]) if (item.status === "rejected") throw item.reason;
+  await closeWorkerHost(ctx, "pi-orchestrator");
 }
 
 /** What the executor is told once, with the plan: its role and the rules that keep it to the running step. */

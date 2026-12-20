@@ -10,13 +10,12 @@ import { advancePlan, applyRow, approvePlan, brief, goalAuditPrompt, goalBlocked
 import { abortExecutor, switchExecutorModel, closeRuntime, executorActivity, guardRuntime, executorEntry, executorEvidence, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, syncRuntimeModels, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
-import { invalidateWorkerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
+import { configureWorkerHost } from "@minhtri2710/pi-durable-shared/worker-host";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
-import { codemodeOf, configureWorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
+import { codemodeOf } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { parseModel, resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { ModelPicker } from "@minhtri2710/pi-durable-shared/model-picker";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
-import { configureWorkerWarming, normalizeCacheWarmingSetting } from "@minhtri2710/pi-durable-shared/worker-warming";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
 import { isTransientModelError, reportModelFallback, resolveLevel, TASK_LEVELS } from "@minhtri2710/pi-durable-shared/levels";
 import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
@@ -117,8 +116,8 @@ class ModelsView implements Component {
 }
 
 export default function (pi: ExtensionAPI) {
-  // The session's cacheWarming setting decides how durable workers' prompt caches are kept warm; read at each use.
-  configureWorkerWarming(() => normalizeCacheWarmingSetting(pi.getSettings()?.cacheWarming));
+  // Worker warming and the code mode budget read this instance's Pi settings; Pi's MCP changes reach the worker connections.
+  configureWorkerHost(pi);
   let plan: Plan | undefined;
   let lastReplan: ReplanNote | undefined;
   let enabled = false;
@@ -884,8 +883,7 @@ export default function (pi: ExtensionAPI) {
       pi.sendUserMessage(task, { deliverAs: "followUp" });
     },
   });
-  pi.on("mcp_servers_change", () => { invalidateWorkerMcp(); });
   // A session switch or reload removes every extension footer; the next show installs it again.
-  pi.on("session_start", (_event, ctx) => { goal = undefined; reviewNotes = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined); configureWorkerCodemode(codemodeOf(pi.getSettings() as never)); stopActivity(); repaint = undefined; announced = undefined; footerShown = false; fresh = false; startupError = undefined; watchCancel.cancel(); watchCancel = withCancel(BACKGROUND_CONTEXT); current = ctx; loadConfig(ctx); const gen = ++generation; initialized = false; initializing = undefined; runtime = undefined; starting = ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => { if (gen === generation) { startupError = error; reportError(ctx, error); } }); });
+  pi.on("session_start", (_event, ctx) => { goal = undefined; reviewNotes = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined); stopActivity(); repaint = undefined; announced = undefined; footerShown = false; fresh = false; startupError = undefined; watchCancel.cancel(); watchCancel = withCancel(BACKGROUND_CONTEXT); current = ctx; loadConfig(ctx); const gen = ++generation; initialized = false; initializing = undefined; runtime = undefined; starting = ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => { if (gen === generation) { startupError = error; reportError(ctx, error); } }); });
   pi.on("session_shutdown", async (event, ctx) => { goal = undefined; reviewNotes = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined); generation++; reloadedSession = event.reason === "reload" ? ctx.sessionManager.getSessionId() : undefined; stopActivity(); repaint = undefined; watchCancel.cancel(); watching.clear(); if (plan?.executor) setStepHandler(plan.executor.conversationId, undefined); current = undefined; if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {}); if (event.reason !== "reload") { activeRuntimeCtx = undefined; await closeRuntime(ctx); runtime = undefined; initialized = false; initializing = undefined; } });
 }
