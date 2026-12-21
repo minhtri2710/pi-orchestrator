@@ -725,7 +725,7 @@ export default function (pi: ExtensionAPI) {
         const shown = plan, text = planText(shown);
         if (reviewNotes?.planId !== shown.id) reviewNotes = { planId: shown.id, notes: new Map() };
         const notes = reviewNotes.notes;
-        const choice = await openReviewPane(ctx, { plan: structuredClone(shown), status: planStatus(), canApprove: !executionApproved && hasOpenStep(shown) && shown.phase !== "complete", notes, diff: () => gitDiff((command, args, options) => pi.exec(command, args, options), ctx.cwd) });
+        const choice = await openReviewPane(ctx, { plan: structuredClone(shown), status: planStatus(), canApprove: !executionApproved && hasOpenStep(shown) && shown.phase !== "complete", notes, diff: (signal) => gitDiff((command, args, options) => pi.exec(command, args, options), ctx.cwd, signal) });
         if (choice === "send") {
           const message = reviewNotesMessage(shown, notes);
           if (!message) return;
@@ -776,7 +776,7 @@ export default function (pi: ExtensionAPI) {
             saving = saving.then(async () => { const next = applyRow(config, row, value); if (next !== config && (await save(next))) await settle(ctx); }).catch((error) => ctx.ui.notify(`pi-orchestrator: ${error instanceof Error ? error.message : String(error)}`, "error")).finally(() => { view.show(config); tui.requestRender(); });
           }, () => done());
           return view;
-        });
+        }, { blocked: { kind: "question", message: "Configure orchestrator models" } });
         await saving;
         return;
       }

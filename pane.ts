@@ -10,7 +10,7 @@ export type DiffResult = { stat: string; diff: string; untracked: string[] } | {
  * user's choice and the caller acts on the plan as it is then. `notes` are the review notes by step id, kept by the
  * caller across openings of the pane; the pane edits them in place.
  */
-export type ReviewSource = { plan: Plan; status: string; canApprove: boolean; notes: Map<string, string>; diff(): Promise<DiffResult> };
+export type ReviewSource = { plan: Plan; status: string; canApprove: boolean; notes: Map<string, string>; diff(signal?: AbortSignal): Promise<DiffResult> };
 /** approve: the user approved the plan and it should run; send: the notes go back to the planner. */
 export type ReviewChoice = "approve" | "send" | undefined;
 type Theme = { fg(color: string, text: string): string; bg(color: string, text: string): string };
@@ -22,17 +22,20 @@ const OVERLAY_MARGIN = 1;
 /** Text from the plan, the notes or git reaches the terminal here: no escape sequence of it runs. */
 const clean = (text: string) => replaceControlCharacters(text);
 
-type Exec = (command: string, args: string[], options: { cwd: string; timeout: number; maxBuffer: number }) => Promise<{ stdout: string; stderr: string; code: number; truncated: boolean }>;
+type Exec = (command: string, args: string[], options: { cwd: string; timeout: number; maxBuffer: number; signal?: AbortSignal }) => Promise<{ stdout: string; stderr: string; code: number; truncated: boolean }>;
 const DIFF_BYTES = 2_000_000;
 /** The working tree and index against HEAD, as `git diff HEAD` shows it (staged changes included; the empty tree stands for HEAD in a repository without a commit), with untracked files, which git diff leaves out. */
-export async function gitDiff(exec: Exec, cwd: string): Promise<DiffResult> {
+export async function gitDiff(exec: Exec, cwd: string, signal?: AbortSignal): Promise<DiffResult> {
+  const options = { cwd, timeout: 15_000, maxBuffer: DIFF_BYTES, ...(signal ? { signal } : {}) };
   const run = async (args: string[]) => {
-    const result = await exec("git", ["--no-pager", ...args], { cwd, timeout: 15_000, maxBuffer: DIFF_BYTES });
+    signal?.throwIfAborted();
+    const result = await exec("git", ["--no-pager", ...args], options);
     if (result.code !== 0 && !result.truncated) throw new Error((result.stderr || result.stdout).trim().split("\n")[0] || `git ${args[0]} exited ${result.code}`);
     return result.truncated ? `${result.stdout}\n[output cut at ${DIFF_BYTES} bytes]` : result.stdout;
   };
   try {
-    const head = (await exec("git", ["rev-parse", "--verify", "--quiet", "HEAD"], { cwd, timeout: 15_000, maxBuffer: DIFF_BYTES })).code === 0;
+    signal?.throwIfAborted();
+    const head = (await exec("git", ["rev-parse", "--verify", "--quiet", "HEAD"], options)).code === 0;
     const base = head ? "HEAD" : (await run(["hash-object", "-t", "tree", "/dev/null"])).trim();
     const [stat, diff, untracked] = await Promise.all([run(["diff", "--no-color", "--stat", base]), run(["diff", "--no-color", "--no-ext-diff", base]), run(["ls-files", "--others", "--exclude-standard"])]);
     return { stat: stat.trimEnd(), diff: diff.trimEnd(), untracked: untracked.split("\n").filter(Boolean) };
@@ -93,6 +96,7 @@ export async function openReviewPane(ctx: ExtensionContext, source: ReviewSource
     let selected = Math.max(0, plan.steps.findIndex((step) => step.status === "running"));
     let view: "plan" | "diff" = "plan", scroll = 0, viewport = 1, confirming = false, note = "", closed = false, focused = false;
     let diff: DiffResult | undefined, diffLoading = false;
+    let diffAbort: AbortController | undefined;
     let editing: { id: string; input: Input } | undefined;
     const listTheme = {
       selectedPrefix: (text: string) => theme.fg("accent", text),
@@ -113,7 +117,8 @@ export async function openReviewPane(ctx: ExtensionContext, source: ReviewSource
       if (diffLoading) return;
       diffLoading = true;
       diff = undefined;
-      void source.diff().catch((error): DiffResult => ({ error: error instanceof Error ? error.message : String(error) })).then((result) => {
+      diffAbort = new AbortController();
+      void source.diff(diffAbort.signal).catch((error): DiffResult => ({ error: error instanceof Error ? error.message : String(error) })).then((result) => {
         diffLoading = false;
         if (closed) return;
         diff = result;
@@ -121,7 +126,8 @@ export async function openReviewPane(ctx: ExtensionContext, source: ReviewSource
       });
     };
     const noted = () => plan.steps.filter((step) => notes.get(step.id)?.trim()).length;
-    const finish = (choice: ReviewChoice) => { closed = true; done(choice); };
+    const close = () => { closed = true; diffAbort?.abort(); diffAbort = undefined; };
+    const finish = (choice: ReviewChoice) => { close(); done(choice); };
     const keys = (id: Parameters<typeof keybindings.getKeys>[0]) => keybindings.getKeys(id).join("/");
     return {
       // Focus goes to the note being edited, whose Input then marks the hardware cursor for IME candidate windows.
@@ -198,7 +204,7 @@ export async function openReviewPane(ctx: ExtensionContext, source: ReviewSource
         tui.requestRender();
       },
       invalidate() { list.invalidate(); },
-      dispose() { closed = true; },
+      dispose() { close(); },
     };
   }, { overlay: true, overlayOptions: { anchor: "center", width: "80%", minWidth: 60, maxHeight: "90%", margin: OVERLAY_MARGIN }, blocked: { kind: "question", message: "Review orchestrator plan" } });
 }

@@ -311,7 +311,9 @@ test("/orchestrator models sets the executor on one screen and saves each change
   try {
     h.ctx.mode = "tui";
     h.ctx.modelRegistry.getAvailable = () => [{ provider: "b", id: "run" }];
-    h.ctx.ui.custom = async (factory: Function) => {
+    let customOpts: any;
+    h.ctx.ui.custom = async (factory: Function, opts?: unknown) => {
+      customOpts = opts;
       let closed = false;
       const view = factory({ requestRender: () => {} }, { fg: (_color: string, text: string) => text }, {}, () => { closed = true; });
       view.handleInput(keys.enter); type(view, "run"); view.handleInput(keys.enter);
@@ -323,6 +325,7 @@ test("/orchestrator models sets the executor on one screen and saves each change
       assert.equal(closed, true);
     };
     await h.run("models");
+    assert.equal(customOpts?.blocked?.kind, "question", "/orchestrator models reports blocked status");
     assert.deepEqual(JSON.parse(await readFile(join(AGENT_DIR, "pi-orchestrator.json"), "utf8")), { autoApprove: false, executor: { model: "b/run", thinking: "off" } });
   } finally { await h.close(); }
 });
