@@ -562,6 +562,7 @@ export default function (pi: ExtensionAPI) {
   // A compaction may summarize the message that told the phase away, and another model may not have followed the plan's
   // messages: the next turn tells the phase again, with a checkpoint of the plan built from its state at that moment.
   pi.on("session_compact", () => { announced = undefined; });
+  pi.on("session_tree", () => { announced = undefined; });
   pi.on("model_select", () => { announced = undefined; });
   // The model reads `content`; the screen shows the title, and the whole plan once expanded. A message without a title keeps Pi's own rendering.
   pi.registerMessageRenderer<{ title?: string }>("pi-orchestrator", (message, { expanded, outputPad, keyHint }, theme) => {

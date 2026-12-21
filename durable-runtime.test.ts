@@ -712,6 +712,8 @@ test("the model is told each phase once, and the prompt section is the same in e
     assert.equal((await beforeRequest(h)).note, undefined, "once");
     await h.handlers.model_select({}, h.ctx);
     assert.match((await beforeRequest(h)).note!, /EXECUTE phase[\s\S]*\[orchestrator checkpoint\]/, "another model is told too");
+    await h.handlers.session_tree({}, h.ctx);
+    assert.match((await beforeRequest(h)).note!, /EXECUTE phase[\s\S]*\[orchestrator checkpoint\]/, "tree navigation resets announced phase");
     await done("one");
     await h.handlers.session_compact({}, h.ctx);
     const review = await beforeRequest(h);
