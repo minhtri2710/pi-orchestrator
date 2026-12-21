@@ -5,7 +5,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import { CURSOR_MARKER, KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
+
+initTheme("dark");
 import { diffLines, gitDiff, openReviewPane, reviewNotesMessage, type DiffResult, type ReviewChoice } from "./pane.ts";
 import type { Plan } from "./orchestrator-utils.ts";
 

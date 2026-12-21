@@ -1,4 +1,4 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getSelectListTheme, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Input, matchesKey, replaceControlCharacters, SelectList, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { paneFrame } from "@minhtri2710/pi-durable-shared/pane-frame";
 import { clause, planLine, type Plan, type Step } from "./orchestrator-utils.ts";
@@ -98,13 +98,7 @@ export async function openReviewPane(ctx: ExtensionContext, source: ReviewSource
     let diff: DiffResult | undefined, diffLoading = false;
     let diffAbort: AbortController | undefined;
     let editing: { id: string; input: Input } | undefined;
-    const listTheme = {
-      selectedPrefix: (text: string) => theme.fg("accent", text),
-      selectedText: (text: string) => theme.fg("accent", text),
-      description: (text: string) => theme.fg("muted", text),
-      scrollInfo: (text: string) => theme.fg("dim", text),
-      noMatch: (text: string) => theme.fg("dim", text),
-    };
+    const listTheme = getSelectListTheme();
     let list = new SelectList([], LIST_ROWS, listTheme);
     // SelectList takes its items once: a note added or removed changes a label, so the list is built again.
     const rebuild = () => {

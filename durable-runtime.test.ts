@@ -615,6 +615,13 @@ test("the plan's widget, messages and tool results are one line each and open to
     const finished = await h.review("finish");
     assert.deepEqual(toolLines("orchestrator_review", finished, { action: "finish" }, false), ["Plan finished · 1/1 done (to expand)"]);
     assert.equal(recorded.details.steps[0].status, "running", "a result keeps the plan as it was when the tool returned");
+    const first = h.tools.orchestrator_plan.renderResult(recorded, { expanded: false, isPartial: false }, theme, { isError: false, args: {}, keyHint });
+    const reused = h.tools.orchestrator_plan.renderResult(recorded, { expanded: true, isPartial: false }, theme, { isError: false, args: {}, keyHint, lastComponent: first });
+    assert.equal(reused, first, "planResult reuses context.lastComponent");
+    for (const name of ["orchestrator_plan", "orchestrator_review", "orchestrator_message", "orchestrator_step"]) {
+      assert.equal(h.tools[name].executionMode, "sequential", `${name} executes sequentially`);
+    }
+    assert.ok(typeof h.tools.orchestrator_plan.promptSnippet === "string" && h.tools.orchestrator_plan.promptSnippet.length > 0);
   } finally { await h.run("off"); await h.close(); }
 });
 

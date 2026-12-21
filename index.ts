@@ -14,6 +14,7 @@ import { configureWorkerHost } from "@minhtri2710/pi-durable-shared/worker-host"
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { codemodeOf } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
+import { plain } from "@minhtri2710/pi-durable-shared/status";
 import { ModelPicker } from "@minhtri2710/pi-durable-shared/model-picker";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
@@ -53,8 +54,6 @@ function progress(value: Plan) {
   return `Plan ${value.id} · ${planLine(value)}${at < 0 ? "" : `\n\nRunning step:\n${stepText(value.steps[at], at)}`}`;
 }
 
-/** Model and worker text reaches the terminal here: no escape sequence of it may run, and its lines stay lines. */
-const plain = (text: string) => text.split("\n").map(replaceControlCharacters).join("\n");
 function noteReplan(reason: string): ReplanNote {
   const clean = plain(reason).replace(/\s+/g, " ").trim();
   return { reason: clean.length > REPLAN_REASON_MAX ? `${clean.slice(0, REPLAN_REASON_MAX - 1)}…` : clean, at: new Date().toISOString() };
@@ -67,13 +66,18 @@ const toneOf = (action?: string) => {
 
 /** A tool result that shows one line from its details (a snapshot of the plan) and opens to the whole plan and the text the model reads; an error, a partial or a result without a plan shows that text as is. */
 function planResult(label: string, line: (value: Plan, args: { action?: string; stepId?: string }) => string) {
-  return (result: { content: { type: string; text?: string }[]; details?: unknown }, options: { expanded: boolean; isPartial: boolean }, theme: { fg(color: ThemeColor, text: string): string; bold(text: string): string }, context: { isError: boolean; args: unknown; keyHint(id: string, description: string): string }) => {
+  return (result: { content: { type: string; text?: string }[]; details?: unknown }, options: { expanded: boolean; isPartial: boolean }, theme: { fg(color: ThemeColor, text: string): string; bold(text: string): string }, context: { isError: boolean; args: unknown; keyHint(id: string, description: string): string; lastComponent?: Component }) => {
     const text = plain(result.content.map((part) => part.type === "text" ? part.text ?? "" : "").join("\n"));
     const value = result.details as Plan | undefined;
-    if (options.isPartial || !value?.steps) return new Text(`${theme.fg("toolTitle", theme.bold(label))} ${context.isError ? theme.fg("error", text) : text}`, 0, 0);
+    const out = context.lastComponent instanceof Text ? context.lastComponent : new Text("", 0, 0);
+    if (options.isPartial || !value?.steps) {
+      out.setText(`${theme.fg("toolTitle", theme.bold(label))} ${context.isError ? theme.fg("error", text) : text}`);
+      return out;
+    }
     const args = (context.args ?? {}) as { action?: string; stepId?: string };
     const head = theme.fg(toneOf(args.action), plain(line(value, args)));
-    return new Text(options.expanded ? `${head}\n${plain(planText(value))}\n\n${text}` : `${head} ${theme.fg("dim", `(${context.keyHint("app.tools.expand", "to expand")})`)}`, 0, 0);
+    out.setText(options.expanded ? `${head}\n${plain(planText(value))}\n\n${text}` : `${head} ${theme.fg("dim", `(${context.keyHint("app.tools.expand", "to expand")})`)}`);
+    return out;
   };
 }
 
