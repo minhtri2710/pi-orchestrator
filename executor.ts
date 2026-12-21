@@ -1,9 +1,9 @@
 import { Type } from "typebox";
+import { StringEnum } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import { getAgentDir, type ExtensionContext, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { fallbackModel, readLevels, TASK_LEVELS, type ResolvedLevel } from "@minhtri2710/pi-durable-shared/levels";
-import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { configure, ConversationBusy, defineExtension, defineSignal, defineTool, type CompactionSettings, type ConversationId, type EntryId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import { searchTools } from "@minhtri2710/pi-durable-shared/search-tools";
 import { workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
@@ -11,7 +11,7 @@ import { closeWorkerHost, holdWorkers, releaseWorkers } from "@minhtri2710/pi-du
 import { workerCodemode, type WorkerCodemode } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { guards } from "@minhtri2710/pi-durable-shared/guards-host";
-import { sessionHolder } from "@minhtri2710/pi-durable-shared/status";
+import { plain, sessionHolder } from "@minhtri2710/pi-durable-shared/status";
 import { codemodeSection as codemodeSectionFor, decodeCodemodeCalls, JUDGMENT, NO_WEAKENING, projectRulesBlock, entryText, textOf, workerAgentOptions, type WorkerAgent } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { preview } from "./orchestrator-utils.ts";
 import { getDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
@@ -37,8 +37,9 @@ export function setStepHandler(conversationId: number, handler: StepHandler | un
 }
 export const stepTool = defineTool({
   name: "orchestrator_step",
+  executionMode: "sequential",
   description: "Record progress on the plan you were given. complete_step marks the running step done, only after you verified it with real commands or checks, and starts the next one; replan reports that a replan condition triggered or an assumption broke, which hands the plan back to the planner; ask sends the planner a question (in evidence) when you need a decision or information you cannot get yourself, and you then end your turn: the answer arrives as a new message and the plan stays approved.",
-  parameters: Type.Object({ action: Type.Union([Type.Literal("complete_step"), Type.Literal("replan"), Type.Literal("ask")]), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
+  parameters: Type.Object({ action: StringEnum(["complete_step", "replan", "ask"] as const), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
   structuredOutputSchema: Type.Object({ result: Type.String() }),
   async execute(args, api) {
     const handler = stepHandlers.get(api.conversationId);
@@ -256,7 +257,7 @@ export async function executorEntry(runtime: DurableRuntime, ref: ExecutorRef, i
   if (!conversation) throw new Error("The executor's conversation is missing.");
   const entry = (await conversation.entries({ minEntryId: id as EntryId, maxEntryId: id as EntryId }, 1, undefined, BACKGROUND_CONTEXT)).items[0];
   if (!entry) throw new Error("The executor's conversation has no entry " + id + ".");
-  return ("#" + entry.id + " [" + entry.kind + "] " + entryText(entry, { full: true })).split("\n").map(replaceControlCharacters).join("\n");
+  return plain("#" + entry.id + " [" + entry.kind + "] " + entryText(entry, { full: true }));
 }
 
 /** The newest entries of the executor's conversation, oldest first; "before" reads the page before an entry. */
@@ -265,6 +266,6 @@ export async function executorLog(runtime: DurableRuntime, ref: ExecutorRef, lim
   if (!conversation) return "The executor's conversation is missing.";
   const page = await conversation.entries({ order: "descending", ...(before ? { maxEntryId: (before - 1) as EntryId } : {}) }, limit, undefined, BACKGROUND_CONTEXT);
   const lines = [...page.items].reverse().map((entry) => ({ id: entry.id as number, kind: entry.kind, text: entryText(entry) })).filter((entry) => entry.text)
-    .map((entry) => ("#" + entry.id + " [" + entry.kind + "] " + entry.text).split("\n").map(replaceControlCharacters).join("\n"));
+    .map((entry) => plain("#" + entry.id + " [" + entry.kind + "] " + entry.text));
   return (lines.join("\n") || "No transcript entries.") + (page.next && page.items.length ? "\n(older entries: /orchestrator log " + limit + " " + page.items.at(-1)!.id + ")" : "");
 }

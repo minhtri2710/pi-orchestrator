@@ -5,7 +5,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import { CURSOR_MARKER, KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
+
+initTheme("dark");
 import { diffLines, gitDiff, openReviewPane, reviewNotesMessage, type DiffResult, type ReviewChoice } from "./pane.ts";
 import type { Plan } from "./orchestrator-utils.ts";
 
@@ -181,4 +184,27 @@ test("gitDiff reads the stat, the patch and untracked files of a real repository
     assert.match(unborn.diff, /\+staged/);
     assert.deepEqual(unborn.untracked, ["d.ts"]);
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); }
+});
+
+test("closing the review pane aborts an in-flight gitDiff signal and gitDiff forwards the signal to exec", async () => {
+  let seenSignal: AbortSignal | undefined;
+  const diff = (signal?: AbortSignal) => new Promise<DiffResult>((_resolve, reject) => {
+    seenSignal = signal;
+    signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+  });
+  await drive({ diff }, (pane) => {
+    pane.handleInput("d");
+    assert.equal(seenSignal?.aborted, false);
+    pane.handleInput(ESC);
+    assert.equal(seenSignal?.aborted, true, "Escape aborts in-flight diff");
+  });
+  const controller = new AbortController();
+  const seenExecSignals: (AbortSignal | undefined)[] = [];
+  const aborted = await gitDiff(async (_cmd, _args, opts) => {
+    seenExecSignals.push(opts.signal);
+    controller.abort();
+    return { stdout: "", stderr: "", code: 0, truncated: false };
+  }, process.cwd(), controller.signal);
+  assert.ok("error" in aborted);
+  assert.equal(seenExecSignals[0], controller.signal);
 });

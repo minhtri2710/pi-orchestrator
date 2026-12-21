@@ -1,11 +1,11 @@
 import { join } from "node:path";
 import { Type } from "typebox";
-import { DynamicBorder, FooterComponent, getAgentDir, getMarkdownTheme, getSelectListTheme, getSettingsListTheme, type ExtensionAPI, type ExtensionContext, type ThemeColor } from "@earendil-works/pi-coding-agent";
+import { DynamicBorder, getAgentDir, getMarkdownTheme, getSelectListTheme, getSettingsListTheme, type ExtensionAPI, type ExtensionContext, type ThemeColor } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Markdown, replaceControlCharacters, SettingsList, Text, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
-import { clampThinkingLevel } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, StringEnum } from "@earendil-works/pi-ai";
 import { advancePlan, applyRow, approvePlan, brief, goalAuditPrompt, goalBlocked, goalMarked, goalRules, GOAL_MAX_ROUNDS, grillMePrompt, hasOpenStep, planSituation, lastAssistantText, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, rowValue, planRole, runsDirect, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
 import { abortExecutor, switchExecutorModel, closeRuntime, executorActivity, guardRuntime, executorEntry, executorEvidence, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, syncRuntimeModels, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
@@ -13,7 +13,8 @@ import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
 import { configureWorkerHost } from "@minhtri2710/pi-durable-shared/worker-host";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { codemodeOf } from "@minhtri2710/pi-durable-shared/worker-codemode";
-import { parseModel, resolveModel } from "@minhtri2710/pi-durable-shared/model";
+import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
+import { plain } from "@minhtri2710/pi-durable-shared/status";
 import { ModelPicker } from "@minhtri2710/pi-durable-shared/model-picker";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
@@ -26,15 +27,16 @@ const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_mes
 const PLAN_TOOLS = ["orchestrator_review", "orchestrator_message"];
 /** The session's own step tool, active only while a plan runs directly in the session. */
 const STEP_TOOL = "orchestrator_step";
-const StepSchema = Type.Object({ action: Type.Union([Type.Literal("complete_step"), Type.Literal("replan")]), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) });
+const stringEnum = <T extends readonly string[]>(values: T, options?: { description?: string }) => Type.Unsafe<T[number]>(StringEnum(values, options));
+const StepSchema = Type.Object({ action: stringEnum(["complete_step", "replan"] as const), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) });
 const PlanSchema = Type.Object({
   goal: Type.String({ minLength: 1, maxLength: 4000, description: "The user's original problem; the review checks the result against it" }),
   steps: Type.Array(Type.Object({ id: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 8000, description: "The problem this step solves and its observable outcome; a suggested fix is a proposal the executor weighs" }), files: Type.Optional(Type.Array(Type.String(), { maxItems: 100, description: "Starting area: the paths expected to change or worth reading first; not a lock" })), verify: Type.Optional(Type.Array(Type.String(), { maxItems: 20, description: "Commands or checks that prove the observable outcome" })), replanIf: Type.Optional(Type.Array(Type.String(), { maxItems: 20, description: "Findings that break the plan's premise and call for a replan" })) }), { minItems: 1, maxItems: 30 }),
-  level: Type.Optional(Type.Union(TASK_LEVELS.map((level) => Type.Literal(level)), { description: "The plan's difficulty: the executor runs on the least busy available model of this configured level; unset or none available: the configured executor" })),
+  level: Type.Optional(stringEnum(TASK_LEVELS, { description: "The plan's difficulty: the executor runs on the least busy available model of this configured level; unset or none available: the configured executor" })),
   executor: Type.Optional(Type.Object({
     tools: Type.Optional(Type.Array(Type.String({ description: WORKER_TOOLS_DESCRIPTION }), { description: "The tools the executor has, besides orchestrator_step and code mode; omitted: every tool it has by default" })),
     model: Type.Optional(Type.String({ description: "provider/id for the executor of this plan, over level and the configured executor" })),
-    thinking: Type.Optional(Type.Union(MODEL_THINKING_LEVELS.map((level) => Type.Literal(level)), { description: "The executor's thinking level for this plan" })),
+    thinking: Type.Optional(stringEnum(MODEL_THINKING_LEVELS, { description: "The executor's thinking level for this plan" })),
   }, { description: "The executor's tools and model for this plan" })),
 });
 type ReplanNote = { reason: string; at: string };
@@ -52,8 +54,6 @@ function progress(value: Plan) {
   return `Plan ${value.id} · ${planLine(value)}${at < 0 ? "" : `\n\nRunning step:\n${stepText(value.steps[at], at)}`}`;
 }
 
-/** Model and worker text reaches the terminal here: no escape sequence of it may run, and its lines stay lines. */
-const plain = (text: string) => text.split("\n").map(replaceControlCharacters).join("\n");
 function noteReplan(reason: string): ReplanNote {
   const clean = plain(reason).replace(/\s+/g, " ").trim();
   return { reason: clean.length > REPLAN_REASON_MAX ? `${clean.slice(0, REPLAN_REASON_MAX - 1)}…` : clean, at: new Date().toISOString() };
@@ -66,13 +66,18 @@ const toneOf = (action?: string) => {
 
 /** A tool result that shows one line from its details (a snapshot of the plan) and opens to the whole plan and the text the model reads; an error, a partial or a result without a plan shows that text as is. */
 function planResult(label: string, line: (value: Plan, args: { action?: string; stepId?: string }) => string) {
-  return (result: { content: { type: string; text?: string }[]; details?: unknown }, options: { expanded: boolean; isPartial: boolean }, theme: { fg(color: ThemeColor, text: string): string; bold(text: string): string }, context: { isError: boolean; args: unknown; keyHint(id: string, description: string): string }) => {
+  return (result: { content: { type: string; text?: string }[]; details?: unknown }, options: { expanded: boolean; isPartial: boolean }, theme: { fg(color: ThemeColor, text: string): string; bold(text: string): string }, context: { isError: boolean; args: unknown; keyHint(id: string, description: string): string; lastComponent?: Component }) => {
     const text = plain(result.content.map((part) => part.type === "text" ? part.text ?? "" : "").join("\n"));
     const value = result.details as Plan | undefined;
-    if (options.isPartial || !value?.steps) return new Text(`${theme.fg("toolTitle", theme.bold(label))} ${context.isError ? theme.fg("error", text) : text}`, 0, 0);
+    const out = context.lastComponent instanceof Text ? context.lastComponent : new Text("", 0, 0);
+    if (options.isPartial || !value?.steps) {
+      out.setText(`${theme.fg("toolTitle", theme.bold(label))} ${context.isError ? theme.fg("error", text) : text}`);
+      return out;
+    }
     const args = (context.args ?? {}) as { action?: string; stepId?: string };
     const head = theme.fg(toneOf(args.action), plain(line(value, args)));
-    return new Text(options.expanded ? `${head}\n${plain(planText(value))}\n\n${text}` : `${head} ${theme.fg("dim", `(${context.keyHint("app.tools.expand", "to expand")})`)}`, 0, 0);
+    out.setText(options.expanded ? `${head}\n${plain(planText(value))}\n\n${text}` : `${head} ${theme.fg("dim", `(${context.keyHint("app.tools.expand", "to expand")})`)}`);
+    return out;
   };
 }
 
@@ -193,13 +198,15 @@ export default function (pi: ExtensionAPI) {
     }, BACKGROUND_CONTEXT);
   }
 
-  /**
-   * While the mode is on, the footer's model slot names the phase before the model the session runs on. Pi lets an
-   * extension replace only the whole footer, so this hands Pi's own FooterComponent a view of the session whose model
-   * id carries the phase; Pi's footer comes back when the mode ends.
-   * The view holds only the session fields FooterComponent reads; Pi keeps some of them off the extension context.
-   */
-  let footerShown = false;
+  const phaseStatus = () => {
+    if (!enabled) return undefined;
+    if (executionApproved) {
+      const execSpec = plan?.executor?.model;
+      return execSpec ? `orchestrator · executing · ${execSpec}` : "orchestrator · executing";
+    }
+    if (plan?.approved && plan.phase === "review") return "orchestrator · reviewing";
+    return "orchestrator · planning";
+  };
 
   /**
    * The live row under the checklist header: a spinner, the executor's last tool call and how long ago its last entry landed.
@@ -225,7 +232,7 @@ export default function (pi: ExtensionAPI) {
     activity.live = false; activity.asking = false; activity.info = {}; activity.frame = 0;
   }
   function syncActivity(ctx: ExtensionContext) {
-    const executor = enabled && executionApproved && ctx.hasUI ? plan?.executor : undefined;
+    const executor = enabled && executionApproved && ctx.mode === "tui" ? plan?.executor : undefined;
     if (!executor) { const was = activity.live; stopActivity(); if (was) repaint?.(); return; }
     activity.live = true; activity.asking = Boolean(executor.asking);
     if (activity.asking) { if (pulse) { clearInterval(pulse.timer); pulse = undefined; pulses++; } repaint?.(); return; }
@@ -255,13 +262,19 @@ export default function (pi: ExtensionAPI) {
 
   function showFooter(ctx: ExtensionContext) {
     if (!ctx.hasUI) return;
-    ctx.ui.setStatus("pi-orchestrator", undefined);
+    ctx.ui.setStatus("pi-orchestrator", phaseStatus());
     syncActivity(ctx);
     // One screen row per line: a wrapped line would push the checklist off a narrow screen.
     // A snapshot, painted with the theme the widget is built with.
     const shown = enabled && checklist(plan) ? structuredClone(plan) : undefined;
+    if (!shown || ctx.mode !== "tui") repaint = undefined;
+    if (ctx.mode !== "tui") {
+      // RPC mode ignores component factories; send plain sanitized lines instead.
+      const lines = shown ? checklist(shown, 9, (_kind, line) => replaceControlCharacters(line)) : undefined;
+      ctx.ui.setWidget("pi-orchestrator-steps", lines, { placement: "aboveEditor" });
+      return;
+    }
     const COLOR: Record<PaintKind, ThemeColor> = { header: "accent", more: "dim", done: "success", running: "accent", pending: "muted" };
-    if (!shown) repaint = undefined;
     ctx.ui.setWidget("pi-orchestrator-steps", shown ? (tui, theme) => {
       repaint = () => tui?.requestRender();
       const paint = (kind: PaintKind, line: string) => { const text = theme.fg(COLOR[kind], replaceControlCharacters(line)); return kind === "header" ? theme.bold(text) : text; };
@@ -275,56 +288,8 @@ export default function (pi: ExtensionAPI) {
         invalidate() {},
       };
     } : undefined, { placement: "aboveEditor" });
-    if (!enabled) { if (footerShown) { footerShown = false; ctx.ui.setFooter(undefined); } return; }
-    // Installed once: Pi renders the footer every frame, and each render reads the phase and model anew.
-    if (footerShown) return;
-    footerShown = true;
-    ctx.ui.setFooter((tui, _theme, data) => {
-      // One labeled model per model and phase: FooterComponent caches its usage scan on the model's identity.
-      let labeled: { from?: ExtensionContext["model"]; phase: string; model?: ExtensionContext["model"] } = { phase: "" };
-      const label = () => {
-        const model = ctx.model;
-        const reviewing = plan?.approved && plan.phase === "review";
-        let phase = "planning", shown = model?.id ?? "";
-        let targetModel = model;
-        if (executionApproved) {
-          phase = "executing";
-          const execSpec = plan?.executor?.model;
-          if (execSpec) {
-            shown = execSpec;
-            const spec = parseModel(execSpec);
-            if (spec) targetModel = ctx.modelRegistry.find(spec.provider, spec.modelId) ?? model;
-          }
-        } else if (reviewing) phase = "reviewing";
-        const key = `${phase} · ${shown}`;
-        if (labeled.from !== targetModel || labeled.phase !== key) labeled = { from: targetModel, phase: key, model: targetModel ? { ...targetModel, id: key } : model && { ...model, id: key } };
-        return labeled.model;
-      };
-      const session = {
-        sessionManager: ctx.sessionManager,
-        get state() { return { model: label(), thinkingLevel: pi.getThinkingLevel() }; },
-        get model() { return label(); },
-        // shortcut: no routed-model arrow; Pi exposes no way to tell a virtual model, add it if Pi exports isVirtualModel.
-        routedModel: undefined,
-        getContextUsage: () => ctx.getContextUsage(),
-        modelRuntime: {
-          isUsingSubscription: (provider: string) => {
-            label();
-            const check = labeled.from?.provider === provider ? labeled.from : ctx.model;
-            return !!check && ctx.modelRegistry.isUsingOAuth(check) && ctx.modelRegistry.getProvider(provider)?.auth.oauth?.isSubscription === true;
-          },
-        },
-      };
-      const footer = new FooterComponent(session as never, data);
-      const unsubscribe = data.onBranchChange(() => tui.requestRender());
-      return { render: (width: number) => {
-        // Read each frame, as /settings can turn auto-compaction on or off while the mode is on.
-        footer.setAutoCompactEnabled((pi.getSettings().compaction as { enabled?: boolean } | undefined)?.enabled !== false);
-        return footer.render(width);
-      }, invalidate: () => footer.invalidate(), dispose: unsubscribe };
-    });
   }
-  /** Load errors still go to the status line: the footer shows only while the mode is on. */
+  /** Load errors go to the status line. */
   const reportError = (ctx: ExtensionContext, error: unknown) => ctx.ui.setStatus("pi-orchestrator", error instanceof Error ? error.message : String(error));
 
   /** Ends the plan's executor. Its conversation is aborted in the background: an abort waits for the tool it is running, which may be the very call that ends it. */
@@ -601,6 +566,7 @@ export default function (pi: ExtensionAPI) {
   // A compaction may summarize the message that told the phase away, and another model may not have followed the plan's
   // messages: the next turn tells the phase again, with a checkpoint of the plan built from its state at that moment.
   pi.on("session_compact", () => { announced = undefined; });
+  pi.on("session_tree", () => { announced = undefined; });
   pi.on("model_select", () => { announced = undefined; });
   // The model reads `content`; the screen shows the title, and the whole plan once expanded. A message without a title keeps Pi's own rendering.
   pi.registerMessageRenderer<{ title?: string }>("pi-orchestrator", (message, { expanded, outputPad, keyHint }, theme) => {
@@ -619,7 +585,9 @@ export default function (pi: ExtensionAPI) {
     return box;
   });
   pi.registerTool({
-    name: "orchestrator_plan", label: "Orchestrator Plan", exposure: "model-only", description: "Record a concrete plan; while plan mode is on, every change to files, even a small one, goes through it. Frame each step as a problem with an observable outcome, not a recipe. With auto-approval on (the default), it is approved at once and runs; with it off, the user must approve it through /orchestrator approve first. It runs on a separate executor when an executor role on another model or thinking level is configured, and otherwise directly in this session, which then executes each step itself and records it with orchestrator_step. Choose a separate executor's tools for this plan with executor.tools, for example read-only tools for a plan that only inspects; its model with level (the least busy available model of a configured difficulty level) or executor.model and executor.thinking.", parameters: PlanSchema, prepareArguments: parseJsonStringArguments(PlanSchema),
+    name: "orchestrator_plan", label: "Orchestrator Plan", exposure: "model-only", executionMode: "sequential",
+    promptSnippet: "Record a plan for changes while orchestrator plan mode is on",
+    description: "Record a concrete plan; while plan mode is on, every change to files, even a small one, goes through it. Frame each step as a problem with an observable outcome, not a recipe. With auto-approval on (the default), it is approved at once and runs; with it off, the user must approve it through /orchestrator approve first. It runs on a separate executor when an executor role on another model or thinking level is configured, and otherwise directly in this session, which then executes each step itself and records it with orchestrator_step. Choose a separate executor's tools for this plan with executor.tools, for example read-only tools for a plan that only inspects; its model with level (the least busy available model of a configured difficulty level) or executor.model and executor.thinking.", parameters: PlanSchema, prepareArguments: parseJsonStringArguments(PlanSchema),
     promptGuidelines: [DELEGATION_ROUTING],
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_plan", (value) => recordedLine(value)),
@@ -648,7 +616,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: "orchestrator_review", label: "Orchestrator Review", exposure: "model-only", defaultActive: false, description: "Planner only: decide on a plan the executor handed back, after its last step or because it stopped early. resume sends the executor back to work, finish closes the plan once everything is proven, replan stops the executor and discards the plan. The executor records its own steps; this tool does not complete them. A call the plan has moved past (a stale [plan review]) returns the plan's current state and the next move.", parameters: Type.Object({ action: Type.Union([Type.Literal("replan"), Type.Literal("finish"), Type.Literal("resume")]), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
+    name: "orchestrator_review", label: "Orchestrator Review", exposure: "model-only", defaultActive: false, executionMode: "sequential", description: "Planner only: decide on a plan the executor handed back, after its last step or because it stopped early. resume sends the executor back to work, finish closes the plan once everything is proven, replan stops the executor and discards the plan. The executor records its own steps; this tool does not complete them. A call the plan has moved past (a stale [plan review]) returns the plan's current state and the next move.", parameters: Type.Object({ action: stringEnum(["replan", "finish", "resume"] as const), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_review", (value, args) => reviewLine(args.action, value)),
     async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -694,7 +662,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: "orchestrator_message", label: "Orchestrator Message", exposure: "model-only", defaultActive: false, description: "Planner only: send the running executor a message. It steers the executor mid-run, or starts it again when it waits for an answer to its question. Use it to pass on what the user says, or to answer an [executor question]. Without a running executor it sends nothing and returns the plan's state and the next move.", parameters: Type.Object({ text: Type.String({ minLength: 1, maxLength: 4000 }) }),
+    name: "orchestrator_message", label: "Orchestrator Message", exposure: "model-only", defaultActive: false, executionMode: "sequential", description: "Planner only: send the running executor a message. It steers the executor mid-run, or starts it again when it waits for an answer to its question. Use it to pass on what the user says, or to answer an [executor question]. Without a running executor it sends nothing and returns the plan's state and the next move.", parameters: Type.Object({ text: Type.String({ minLength: 1, maxLength: 4000 }) }),
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_message", (value) => `Message sent to the executor · ${planLine(value)}`),
     async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -709,7 +677,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: STEP_TOOL, label: "Orchestrator Step", exposure: "model-only", defaultActive: false, description: "Record progress on the plan this session runs directly. complete_step marks the running step done, only after you verified it with real commands or checks, and starts the next one; the last one finishes the plan. replan reports that a replan condition triggered or an assumption broke: the plan is discarded and you are back in PLAN.", parameters: StepSchema,
+    name: STEP_TOOL, label: "Orchestrator Step", exposure: "model-only", defaultActive: false, executionMode: "sequential", description: "Record progress on the plan this session runs directly. complete_step marks the running step done, only after you verified it with real commands or checks, and starts the next one; the last one finishes the plan. replan reports that a replan condition triggered or an assumption broke: the plan is discarded and you are back in PLAN.", parameters: StepSchema,
     renderCall: () => new Container(),
     renderResult: planResult(STEP_TOOL, (value, args) => args.action === "replan" ? "Replan · plan discarded" : value.phase === "complete" ? `Plan finished · ${planLine(value)}` : `Step ${args.stepId ?? ""} done · ${planLine(value)}`),
     async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -761,7 +729,7 @@ export default function (pi: ExtensionAPI) {
         const shown = plan, text = planText(shown);
         if (reviewNotes?.planId !== shown.id) reviewNotes = { planId: shown.id, notes: new Map() };
         const notes = reviewNotes.notes;
-        const choice = await openReviewPane(ctx, { plan: structuredClone(shown), status: planStatus(), canApprove: !executionApproved && hasOpenStep(shown) && shown.phase !== "complete", notes, diff: () => gitDiff((command, args, options) => pi.exec(command, args, options), ctx.cwd) });
+        const choice = await openReviewPane(ctx, { plan: structuredClone(shown), status: planStatus(), canApprove: !executionApproved && hasOpenStep(shown) && shown.phase !== "complete", notes, diff: (signal) => gitDiff((command, args, options) => pi.exec(command, args, options), ctx.cwd, signal) });
         if (choice === "send") {
           const message = reviewNotesMessage(shown, notes);
           if (!message) return;
@@ -812,7 +780,7 @@ export default function (pi: ExtensionAPI) {
             saving = saving.then(async () => { const next = applyRow(config, row, value); if (next !== config && (await save(next))) await settle(ctx); }).catch((error) => ctx.ui.notify(`pi-orchestrator: ${error instanceof Error ? error.message : String(error)}`, "error")).finally(() => { view.show(config); tui.requestRender(); });
           }, () => done());
           return view;
-        });
+        }, { blocked: { kind: "question", message: "Configure orchestrator models" } });
         await saving;
         return;
       }
@@ -883,7 +851,6 @@ export default function (pi: ExtensionAPI) {
       pi.sendUserMessage(task, { deliverAs: "followUp" });
     },
   });
-  // A session switch or reload removes every extension footer; the next show installs it again.
-  pi.on("session_start", (_event, ctx) => { goal = undefined; reviewNotes = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined); stopActivity(); repaint = undefined; announced = undefined; footerShown = false; fresh = false; startupError = undefined; watchCancel.cancel(); watchCancel = withCancel(BACKGROUND_CONTEXT); current = ctx; loadConfig(ctx); const gen = ++generation; initialized = false; initializing = undefined; runtime = undefined; starting = ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => { if (gen === generation) { startupError = error; reportError(ctx, error); } }); });
+  pi.on("session_start", (_event, ctx) => { goal = undefined; reviewNotes = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined); stopActivity(); repaint = undefined; announced = undefined; fresh = false; startupError = undefined; watchCancel.cancel(); watchCancel = withCancel(BACKGROUND_CONTEXT); current = ctx; loadConfig(ctx); const gen = ++generation; initialized = false; initializing = undefined; runtime = undefined; starting = ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => { if (gen === generation) { startupError = error; reportError(ctx, error); } }); });
   pi.on("session_shutdown", async (event, ctx) => { goal = undefined; reviewNotes = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined); generation++; reloadedSession = event.reason === "reload" ? ctx.sessionManager.getSessionId() : undefined; stopActivity(); repaint = undefined; watchCancel.cancel(); watching.clear(); if (plan?.executor) setStepHandler(plan.executor.conversationId, undefined); current = undefined; if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {}); if (event.reason !== "reload") { activeRuntimeCtx = undefined; await closeRuntime(ctx); runtime = undefined; initialized = false; initializing = undefined; } });
 }
