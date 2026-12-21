@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { StringEnum } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import { getAgentDir, type ExtensionContext, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -39,7 +40,7 @@ export const stepTool = defineTool({
   name: "orchestrator_step",
   executionMode: "sequential",
   description: "Record progress on the plan you were given. complete_step marks the running step done, only after you verified it with real commands or checks, and starts the next one; replan reports that a replan condition triggered or an assumption broke, which hands the plan back to the planner; ask sends the planner a question (in evidence) when you need a decision or information you cannot get yourself, and you then end your turn: the answer arrives as a new message and the plan stays approved.",
-  parameters: Type.Object({ action: Type.Union([Type.Literal("complete_step"), Type.Literal("replan"), Type.Literal("ask")]), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
+  parameters: Type.Object({ action: StringEnum(["complete_step", "replan", "ask"] as const), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
   structuredOutputSchema: Type.Object({ result: Type.String() }),
   async execute(args, api) {
     const handler = stepHandlers.get(api.conversationId);

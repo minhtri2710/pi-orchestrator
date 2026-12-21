@@ -5,7 +5,7 @@ import { Box, Container, Markdown, replaceControlCharacters, SettingsList, Text,
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
-import { clampThinkingLevel } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, StringEnum } from "@earendil-works/pi-ai";
 import { advancePlan, applyRow, approvePlan, brief, goalAuditPrompt, goalBlocked, goalMarked, goalRules, GOAL_MAX_ROUNDS, grillMePrompt, hasOpenStep, planSituation, lastAssistantText, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, rowValue, planRole, runsDirect, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
 import { abortExecutor, switchExecutorModel, closeRuntime, executorActivity, guardRuntime, executorEntry, executorEvidence, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, syncRuntimeModels, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
@@ -26,15 +26,16 @@ const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_mes
 const PLAN_TOOLS = ["orchestrator_review", "orchestrator_message"];
 /** The session's own step tool, active only while a plan runs directly in the session. */
 const STEP_TOOL = "orchestrator_step";
-const StepSchema = Type.Object({ action: Type.Union([Type.Literal("complete_step"), Type.Literal("replan")]), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) });
+const stringEnum = <T extends readonly string[]>(values: T, options?: { description?: string }) => Type.Unsafe<T[number]>(StringEnum(values, options));
+const StepSchema = Type.Object({ action: stringEnum(["complete_step", "replan"] as const), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) });
 const PlanSchema = Type.Object({
   goal: Type.String({ minLength: 1, maxLength: 4000, description: "The user's original problem; the review checks the result against it" }),
   steps: Type.Array(Type.Object({ id: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 8000, description: "The problem this step solves and its observable outcome; a suggested fix is a proposal the executor weighs" }), files: Type.Optional(Type.Array(Type.String(), { maxItems: 100, description: "Starting area: the paths expected to change or worth reading first; not a lock" })), verify: Type.Optional(Type.Array(Type.String(), { maxItems: 20, description: "Commands or checks that prove the observable outcome" })), replanIf: Type.Optional(Type.Array(Type.String(), { maxItems: 20, description: "Findings that break the plan's premise and call for a replan" })) }), { minItems: 1, maxItems: 30 }),
-  level: Type.Optional(Type.Union(TASK_LEVELS.map((level) => Type.Literal(level)), { description: "The plan's difficulty: the executor runs on the least busy available model of this configured level; unset or none available: the configured executor" })),
+  level: Type.Optional(stringEnum(TASK_LEVELS, { description: "The plan's difficulty: the executor runs on the least busy available model of this configured level; unset or none available: the configured executor" })),
   executor: Type.Optional(Type.Object({
     tools: Type.Optional(Type.Array(Type.String({ description: WORKER_TOOLS_DESCRIPTION }), { description: "The tools the executor has, besides orchestrator_step and code mode; omitted: every tool it has by default" })),
     model: Type.Optional(Type.String({ description: "provider/id for the executor of this plan, over level and the configured executor" })),
-    thinking: Type.Optional(Type.Union(MODEL_THINKING_LEVELS.map((level) => Type.Literal(level)), { description: "The executor's thinking level for this plan" })),
+    thinking: Type.Optional(stringEnum(MODEL_THINKING_LEVELS, { description: "The executor's thinking level for this plan" })),
   }, { description: "The executor's tools and model for this plan" })),
 });
 type ReplanNote = { reason: string; at: string };
@@ -610,7 +611,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: "orchestrator_review", label: "Orchestrator Review", exposure: "model-only", defaultActive: false, executionMode: "sequential", description: "Planner only: decide on a plan the executor handed back, after its last step or because it stopped early. resume sends the executor back to work, finish closes the plan once everything is proven, replan stops the executor and discards the plan. The executor records its own steps; this tool does not complete them. A call the plan has moved past (a stale [plan review]) returns the plan's current state and the next move.", parameters: Type.Object({ action: Type.Union([Type.Literal("replan"), Type.Literal("finish"), Type.Literal("resume")]), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
+    name: "orchestrator_review", label: "Orchestrator Review", exposure: "model-only", defaultActive: false, executionMode: "sequential", description: "Planner only: decide on a plan the executor handed back, after its last step or because it stopped early. resume sends the executor back to work, finish closes the plan once everything is proven, replan stops the executor and discards the plan. The executor records its own steps; this tool does not complete them. A call the plan has moved past (a stale [plan review]) returns the plan's current state and the next move.", parameters: Type.Object({ action: stringEnum(["replan", "finish", "resume"] as const), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_review", (value, args) => reviewLine(args.action, value)),
     async execute(_id, params, _signal, _onUpdate, ctx) {
