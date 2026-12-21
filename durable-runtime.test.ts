@@ -178,6 +178,7 @@ test("the review the planner gets carries what the executor ran, read from its c
 
 test("the live row names the executor's latest tool call on one sanitized line under the header", async () => {
   const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  h.ctx.mode = "tui";
   try {
     const hang = h.hang as never;
     h.faux.setResponses([fauxAssistantMessage(fauxToolCall("bash", { command: "npm test \u001b[31m--watch" }), { stopReason: "toolUse" }), hang, hang, hang] as never);
@@ -586,6 +587,7 @@ test("finish leaves plan mode on, empty, when the mode is on in new sessions, an
 
 test("the plan's widget, messages and tool results are one line each and open to the whole plan", async () => {
   const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  h.ctx.mode = "tui";
   const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text, bold: (text: string) => text };
   const keyHint = (_id: string, description: string) => description;
   const lines = (component: any): string[] => component.render(200).map((line: string) => line.trim()).filter(Boolean);
@@ -865,6 +867,7 @@ test("/orchestrator status names a plan in review or finished as such, not as aw
 
 test("the executor asks the planner and waits: the question starts a planner turn, the plan stays approved, and the planner's message starts the executor again", async () => {
   const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  h.ctx.mode = "tui";
   try {
     h.faux.setResponses([fauxAssistantMessage(fauxToolCall("orchestrator_step", { action: "ask", evidence: "which port?" }), { stopReason: "toolUse" }), fauxAssistantMessage("waiting for the answer")]);
     h.faux.appendResponses(Array.from({ length: 4 }, () => h.hang) as never);
@@ -882,7 +885,7 @@ test("the executor asks the planner and waits: the question starts a planner tur
     await h.tools.orchestrator_message.execute("t", { text: "port 8080" }, undefined, undefined, h.ctx);
     await until(() => h.hung.started === 1);
     assert.match(h.state.widget![1], /^\S executor working/);
-    await h.run("status");
+    await h.run("status", { ...h.ctx, mode: "rpc" });
     assert.match(h.state.notes.at(-1)!, /executor b\/run running/);
     assert.equal(h.hung.aborted, 0);
   } finally { await h.run("off"); await h.close(); }
@@ -1090,6 +1093,7 @@ test("an executor resumed by a review whose save failed is still watched: its st
 
 test("a question whose save fails leaves the executor working, not waiting for an answer", async () => {
   const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  h.ctx.mode = "tui";
   try {
     await h.plan();
     await until(() => h.hung.started === 1);
@@ -1421,6 +1425,39 @@ test("startExecution failure reconciles mode back to PLAN and logs flushDurableU
     assert.ok(logged.some((line) => line.includes("pi-orchestrator: failed to flush durable usage:") && line.includes("models boom")), `expected usage flush error log, got: ${JSON.stringify(logged)}`);
   } finally {
     console.error = origError;
+    await h.close();
+  }
+});
+
+test("RPC mode uses string[] widgets and setStatus without calling setFooter or starting TUI activity polling", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  let footerCalls = 0;
+  const widgetCalls: unknown[] = [];
+  const rpcCtx = {
+    ...h.ctx,
+    mode: "rpc",
+    ui: {
+      ...h.ctx.ui,
+      setFooter: () => { footerCalls++; },
+      setWidget: (_key: string, widget: unknown) => { widgetCalls.push(widget); },
+    },
+  };
+  try {
+    await h.run("on", rpcCtx);
+    assert.equal(h.state.statuses["pi-orchestrator"], "orchestrator · planning");
+    await h.plan(rpcCtx);
+    assert.equal(footerCalls, 0, "never replaces the built-in footer");
+    assert.equal(h.state.statuses["pi-orchestrator"], "orchestrator · executing · b/run");
+    const lastWidget = widgetCalls.at(-1);
+    assert.ok(Array.isArray(lastWidget), "RPC widget is string[], not a component factory");
+    assert.deepEqual(lastWidget, ["Plan · 0/1 done · g", "  ● one: do"]);
+    await step({ action: "complete_step", stepId: "one", evidence: "ok" });
+    assert.equal(h.state.statuses["pi-orchestrator"], "orchestrator · reviewing");
+    await h.run("off", rpcCtx);
+    assert.equal(h.state.statuses["pi-orchestrator"], undefined);
+    assert.equal(widgetCalls.at(-1), undefined);
+  } finally {
+    await h.run("off", rpcCtx);
     await h.close();
   }
 });

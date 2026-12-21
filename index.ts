@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { Type } from "typebox";
-import { DynamicBorder, FooterComponent, getAgentDir, getMarkdownTheme, getSelectListTheme, getSettingsListTheme, type ExtensionAPI, type ExtensionContext, type ThemeColor } from "@earendil-works/pi-coding-agent";
+import { DynamicBorder, getAgentDir, getMarkdownTheme, getSelectListTheme, getSettingsListTheme, type ExtensionAPI, type ExtensionContext, type ThemeColor } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Markdown, replaceControlCharacters, SettingsList, Text, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -13,7 +13,7 @@ import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
 import { configureWorkerHost } from "@minhtri2710/pi-durable-shared/worker-host";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { codemodeOf } from "@minhtri2710/pi-durable-shared/worker-codemode";
-import { parseModel, resolveModel } from "@minhtri2710/pi-durable-shared/model";
+import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { ModelPicker } from "@minhtri2710/pi-durable-shared/model-picker";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
@@ -193,13 +193,15 @@ export default function (pi: ExtensionAPI) {
     }, BACKGROUND_CONTEXT);
   }
 
-  /**
-   * While the mode is on, the footer's model slot names the phase before the model the session runs on. Pi lets an
-   * extension replace only the whole footer, so this hands Pi's own FooterComponent a view of the session whose model
-   * id carries the phase; Pi's footer comes back when the mode ends.
-   * The view holds only the session fields FooterComponent reads; Pi keeps some of them off the extension context.
-   */
-  let footerShown = false;
+  const phaseStatus = () => {
+    if (!enabled) return undefined;
+    if (executionApproved) {
+      const execSpec = plan?.executor?.model;
+      return execSpec ? `orchestrator · executing · ${execSpec}` : "orchestrator · executing";
+    }
+    if (plan?.approved && plan.phase === "review") return "orchestrator · reviewing";
+    return "orchestrator · planning";
+  };
 
   /**
    * The live row under the checklist header: a spinner, the executor's last tool call and how long ago its last entry landed.
@@ -225,7 +227,7 @@ export default function (pi: ExtensionAPI) {
     activity.live = false; activity.asking = false; activity.info = {}; activity.frame = 0;
   }
   function syncActivity(ctx: ExtensionContext) {
-    const executor = enabled && executionApproved && ctx.hasUI ? plan?.executor : undefined;
+    const executor = enabled && executionApproved && ctx.mode === "tui" ? plan?.executor : undefined;
     if (!executor) { const was = activity.live; stopActivity(); if (was) repaint?.(); return; }
     activity.live = true; activity.asking = Boolean(executor.asking);
     if (activity.asking) { if (pulse) { clearInterval(pulse.timer); pulse = undefined; pulses++; } repaint?.(); return; }
@@ -255,13 +257,19 @@ export default function (pi: ExtensionAPI) {
 
   function showFooter(ctx: ExtensionContext) {
     if (!ctx.hasUI) return;
-    ctx.ui.setStatus("pi-orchestrator", undefined);
+    ctx.ui.setStatus("pi-orchestrator", phaseStatus());
     syncActivity(ctx);
     // One screen row per line: a wrapped line would push the checklist off a narrow screen.
     // A snapshot, painted with the theme the widget is built with.
     const shown = enabled && checklist(plan) ? structuredClone(plan) : undefined;
+    if (!shown || ctx.mode !== "tui") repaint = undefined;
+    if (ctx.mode !== "tui") {
+      // RPC mode ignores component factories; send plain sanitized lines instead.
+      const lines = shown ? checklist(shown, 9, (_kind, line) => replaceControlCharacters(line)) : undefined;
+      ctx.ui.setWidget("pi-orchestrator-steps", lines, { placement: "aboveEditor" });
+      return;
+    }
     const COLOR: Record<PaintKind, ThemeColor> = { header: "accent", more: "dim", done: "success", running: "accent", pending: "muted" };
-    if (!shown) repaint = undefined;
     ctx.ui.setWidget("pi-orchestrator-steps", shown ? (tui, theme) => {
       repaint = () => tui?.requestRender();
       const paint = (kind: PaintKind, line: string) => { const text = theme.fg(COLOR[kind], replaceControlCharacters(line)); return kind === "header" ? theme.bold(text) : text; };
@@ -275,56 +283,8 @@ export default function (pi: ExtensionAPI) {
         invalidate() {},
       };
     } : undefined, { placement: "aboveEditor" });
-    if (!enabled) { if (footerShown) { footerShown = false; ctx.ui.setFooter(undefined); } return; }
-    // Installed once: Pi renders the footer every frame, and each render reads the phase and model anew.
-    if (footerShown) return;
-    footerShown = true;
-    ctx.ui.setFooter((tui, _theme, data) => {
-      // One labeled model per model and phase: FooterComponent caches its usage scan on the model's identity.
-      let labeled: { from?: ExtensionContext["model"]; phase: string; model?: ExtensionContext["model"] } = { phase: "" };
-      const label = () => {
-        const model = ctx.model;
-        const reviewing = plan?.approved && plan.phase === "review";
-        let phase = "planning", shown = model?.id ?? "";
-        let targetModel = model;
-        if (executionApproved) {
-          phase = "executing";
-          const execSpec = plan?.executor?.model;
-          if (execSpec) {
-            shown = execSpec;
-            const spec = parseModel(execSpec);
-            if (spec) targetModel = ctx.modelRegistry.find(spec.provider, spec.modelId) ?? model;
-          }
-        } else if (reviewing) phase = "reviewing";
-        const key = `${phase} · ${shown}`;
-        if (labeled.from !== targetModel || labeled.phase !== key) labeled = { from: targetModel, phase: key, model: targetModel ? { ...targetModel, id: key } : model && { ...model, id: key } };
-        return labeled.model;
-      };
-      const session = {
-        sessionManager: ctx.sessionManager,
-        get state() { return { model: label(), thinkingLevel: pi.getThinkingLevel() }; },
-        get model() { return label(); },
-        // shortcut: no routed-model arrow; Pi exposes no way to tell a virtual model, add it if Pi exports isVirtualModel.
-        routedModel: undefined,
-        getContextUsage: () => ctx.getContextUsage(),
-        modelRuntime: {
-          isUsingSubscription: (provider: string) => {
-            label();
-            const check = labeled.from?.provider === provider ? labeled.from : ctx.model;
-            return !!check && ctx.modelRegistry.isUsingOAuth(check) && ctx.modelRegistry.getProvider(provider)?.auth.oauth?.isSubscription === true;
-          },
-        },
-      };
-      const footer = new FooterComponent(session as never, data);
-      const unsubscribe = data.onBranchChange(() => tui.requestRender());
-      return { render: (width: number) => {
-        // Read each frame, as /settings can turn auto-compaction on or off while the mode is on.
-        footer.setAutoCompactEnabled((pi.getSettings().compaction as { enabled?: boolean } | undefined)?.enabled !== false);
-        return footer.render(width);
-      }, invalidate: () => footer.invalidate(), dispose: unsubscribe };
-    });
   }
-  /** Load errors still go to the status line: the footer shows only while the mode is on. */
+  /** Load errors go to the status line. */
   const reportError = (ctx: ExtensionContext, error: unknown) => ctx.ui.setStatus("pi-orchestrator", error instanceof Error ? error.message : String(error));
 
   /** Ends the plan's executor. Its conversation is aborted in the background: an abort waits for the tool it is running, which may be the very call that ends it. */
@@ -885,7 +845,6 @@ export default function (pi: ExtensionAPI) {
       pi.sendUserMessage(task, { deliverAs: "followUp" });
     },
   });
-  // A session switch or reload removes every extension footer; the next show installs it again.
-  pi.on("session_start", (_event, ctx) => { goal = undefined; reviewNotes = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined); stopActivity(); repaint = undefined; announced = undefined; footerShown = false; fresh = false; startupError = undefined; watchCancel.cancel(); watchCancel = withCancel(BACKGROUND_CONTEXT); current = ctx; loadConfig(ctx); const gen = ++generation; initialized = false; initializing = undefined; runtime = undefined; starting = ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => { if (gen === generation) { startupError = error; reportError(ctx, error); } }); });
+  pi.on("session_start", (_event, ctx) => { goal = undefined; reviewNotes = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined); stopActivity(); repaint = undefined; announced = undefined; fresh = false; startupError = undefined; watchCancel.cancel(); watchCancel = withCancel(BACKGROUND_CONTEXT); current = ctx; loadConfig(ctx); const gen = ++generation; initialized = false; initializing = undefined; runtime = undefined; starting = ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => { if (gen === generation) { startupError = error; reportError(ctx, error); } }); });
   pi.on("session_shutdown", async (event, ctx) => { goal = undefined; reviewNotes = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined); generation++; reloadedSession = event.reason === "reload" ? ctx.sessionManager.getSessionId() : undefined; stopActivity(); repaint = undefined; watchCancel.cancel(); watching.clear(); if (plan?.executor) setStepHandler(plan.executor.conversationId, undefined); current = undefined; if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {}); if (event.reason !== "reload") { activeRuntimeCtx = undefined; await closeRuntime(ctx); runtime = undefined; initialized = false; initializing = undefined; } });
 }
