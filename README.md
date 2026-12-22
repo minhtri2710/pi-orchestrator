@@ -1,66 +1,68 @@
 # pi-orchestrator
 
-A plan/execute/review state machine for one Pi session, in which the session's own model and thinking level plan and review, and an executor runs the plan in a conversation of its own. Plan state is stored in a version-1 session-scoped Durable document; persisted sessions use SQLite, while `--no-session` uses memory. By default a plan is approved as soon as the model records it and the executor starts on the executor model. With auto-approval off, an explicit `/orchestrator approve` confirmation is required instead.
+pi-orchestrator makes Pi write a plan before it changes your files, then work through it step by step, with proof for each step.
+
+![A plan open for review: its steps at the top, and below them the selected step with its files, its check and a note from the user](docs/images/review.png)
+
+## What you can do with it
+
+- **See the plan first.** Each step says what must be true at the end, where to look, and which check proves it.
+- **Add notes and approve.** Write a note on any step and send it back, or approve the plan and let it run.
+- **Follow the progress.** A list above the editor shows what is done and what is left.
+- **Use a second model for the work.** Your session plans and reviews, and an *executor*, a separate agent on a model you choose, does the steps.
+- **Agree on the task first.** `/grill-me` has Pi read the code and then ask you one question at a time.
+- **Keep going until it is done.** `/goal` makes Pi continue until it can show proof for everything you asked.
 
 ## Install
 
+You need Pi 1.11 or newer, Node 22.18 or newer, and a model you are signed in to.
+
 ```sh
-cd ~/Work/pi-extension/pi-orchestrator && npm install --legacy-peer-deps
-pi install ~/Work/pi-extension/pi-orchestrator
+pi install https://github.com/minhtri2710/pi-orchestrator
 ```
 
-Pi's local package installer does not install npm dependencies; run `npm install --legacy-peer-deps` in the package directory first. Ask the model to use `orchestrator_plan` with a goal, ordered steps, files, verification commands, and replan conditions. With auto-approval on it runs at once; otherwise review it with `/orchestrator status`, then run `/orchestrator approve`. The executor marks each step done with verification evidence; the planner reviews the result. `/orchestrator on|off|status|review|log|models|approve|executor|auto on|off|default on|off` controls the mode.
+Restart Pi.
 
-## Config
+## Your first plan
 
-The executor role and auto-approval are global, in `<agent dir>/pi-orchestrator.json` (`~/.pi/agent/pi-orchestrator.json` by default), and apply to every session:
+By default a plan runs as soon as it is written. To read plans before they run, turn that off once; the choice is saved for all sessions:
 
-```json
-{ "autoApprove": true, "executor": { "model": "anthropic/claude-sonnet-5-5", "thinking": "medium" } }
+```text
+/orchestrator auto off
 ```
 
-There is no planner setting: the planner is always the session itself, on whatever model and thinking level it runs, and the mode never switches them. Without an `executor` the executor runs on the session's model and thinking level. Unknown keys are ignored.
+Turn on plan mode and ask for a change:
 
-The planner may also choose the executor's tools and model per plan: `orchestrator_plan` takes an optional `executor: { tools, model, thinking }` and `level` (`easy`, `medium`, `hard`, the difficulty levels set in pi-utils). Levels come from pi-utils while it is loaded (it alone lists them in the session's `model_levels` prompt section); without it a `level` is ignored, `pi-utils.json` is never read and nothing is added to the prompt. The executor's model is the plan's `executor.model`, else the least busy available model of `level`, else the executor role, else the session's; it is settled when the plan is recorded and stored with it, so a restart keeps it, and a plan whose model and thinking are the session's own still runs directly. `tools` are names as in pi-teamwork roles (built-in tools, worker-extension tools, `mcp__<server>__<tool>`, `mcp__<server>__*`); the executor then has exactly those plus `orchestrator_step` and code mode, and omitted it keeps every tool it has by default. Tools are checked when the plan is recorded, so a bad setup records nothing; the setup is stored on the plan, so a restart uses it again. A missing file means auto-approval on and no executor role. In interactive Pi, `/orchestrator models` opens one screen with the executor, its thinking level, auto-approval, and whether new sessions start on: Enter on the executor opens a searchable list of the models that have credentials, Enter on the other rows cycles their values, and each change is saved at once. Outside the TUI it prints them. `/orchestrator executor provider/id [thinking]`, `off`, `/orchestrator auto on|off`, and `/orchestrator default on|off` write the same file. With `"enabled": true`, a session that has no saved orchestrator state starts in plan mode in interactive Pi; a session with saved state keeps it, and `pi -p` and RPC runs never start on. A file that does not parse turns auto-approval and the executor role off, is reported, and is not overwritten by the commands until fixed.
+```text
+/orchestrator on
+Let people download their orders as a CSV file
+```
 
-The executor is the orchestrator's worker: it has the same tools, the same pi-guards gate and the same worker extensions (such as pi-background's job tools) as a pi-swarm worker.
+When Pi has written the plan, open it with `/orchestrator review`. Press `n` to add a note and `s` to send your notes, or press `a` and then `y` to approve. While it runs, the list above the editor shows where it is:
 
-## Phases
+![The progress list: one of four steps done, the second one running](docs/images/checklist.png)
 
-In PLAN the session answers questions and explanations directly; any change to files, even a small one, goes through `orchestrator_plan` (a short plan for a small change), after a read-only look at the code. `edit` and `write` are blocked in PLAN, so nothing changes before a plan runs.
+When the last step is done, plan mode turns itself off.
 
-The planner coordinates and the executor owns the work. A step states a problem, not a recipe: `task` is the problem and its observable outcome, `verify` the check that proves it, `files` the starting area (where to look first, not a lock), and `replanIf` what would break the plan's premise; a fix the planner suggests is a proposal the executor weighs. In REVIEW the planner judges in order of stakes: whether the result solves the user's original problem, whether the plan's framing or the executor's route drifted from it, then real bugs weighted by likelihood and harm. A rare or theoretical edge case becomes a risk note rather than another fix loop, and work on track goes back with `orchestrator_review(resume)`, which keeps the executor's context.
+## Commands
 
-## Direct mode
+| Type | What it does |
+| --- | --- |
+| `/orchestrator on`, `off` | Turn plan mode on or off |
+| `/orchestrator review` | Read the plan and the changes so far, add notes, approve |
+| `/orchestrator approve` | Show the plan and ask whether to run it |
+| `/orchestrator status` | Show the plan and its progress |
+| `/orchestrator models` | Choose the executor's model and the other settings |
+| `/orchestrator log` | Show what the executor did |
+| `/grill-me <task>` | Agree on the requirements first |
+| `/goal <task>`, `/goal off` | Work until the task is proven done, or stop |
 
-When no executor role is configured, or the executor role names the session's own model and thinking level (a role without a thinking level takes the session's), an approved plan runs directly in the session, with no executor conversation. On the session's model the comparison uses the thinking level that model supports, so a role at `off` on a model pi clamps to `low` matches a session at `low`. The first approval decides this and stores it on the plan, so a restart keeps it. While a direct plan runs, the session's own `orchestrator_step` tool is active (`complete_step` and `replan`; there is no one to ask), `edit` and `write` are allowed, and a phase message tells the session to execute each step itself, verify it and record it. The last `complete_step` finishes the plan, with no separate review, since the reviewer would be the same model; plan mode then ends unless `"enabled": true` keeps it on. `replan` discards the plan and goes back to PLAN. The `orchestrator_plan` result and the approval dialog say which path runs.
+## Good to know
 
-## Handoff to an executor
+- **Without an executor, one model does everything.** Your session then carries out its own plan, with no separate review. Choose an executor in `/orchestrator models`.
+- **Plan mode is not a lock.** Pi cannot use its edit and write tools before a plan runs, but shell commands still work. Install [pi-guards](https://github.com/minhtri2710/pi-guards) to be asked before risky ones.
+- **An executor does not see your conversation.** It gets the plan. Tell Pi what matters, and Pi can pass it on while the executor works.
+- **It works in your folder.** There is no separate copy, so commit or save your own changes first.
+- **An executor costs extra tokens.** It reads the project in its own conversation.
 
-With an executor role on another model or thinking level, the session Pi shows is the planner: approval never changes its model, tools or prompt, so the prompt cache survives every phase. Approval starts the executor, a conversation of its own in the orchestrator's durable runtime, on the executor model with the tools a swarm worker has (coding, search, MCP, codemode) and the pi-guards gate. The executor records each verified step with its own `orchestrator_step` tool; the checklist above the editor is the progress view (a finished step adds no box to the transcript; the planner still reads its evidence), and `/orchestrator log [limit] [before]` shows the executor's transcript (each prompt or tool change as one `[system] sections: ...; tools: +name, -name` line), and `/orchestrator log entry <id>` shows one entry in full: the whole prompt text and each added tool's description. A message the user sends meanwhile does not stop the executor: the planner answers, and passes what matters on with `orchestrator_message`, which steers the executor mid-run. The executor can ask the planner with `orchestrator_step(ask)` and ends its turn; the question reaches the planner as an `[executor question]` message, the plan stays approved, and the planner's `orchestrator_message` starts the executor again. The last step, a replan request, or the executor stopping with steps left sends the planner a `[plan review]` message. This message, like an `[executor question]` and the notes from `/orchestrator review`, steers the planner: during a turn it arrives once the current tool calls finish, before the next model call, and when the session is idle it starts a turn. The planner then calls `orchestrator_review`: `resume` sends the executor back to work, `finish` ends the plan after the last step (and plan mode, unless `"enabled": true` keeps it on), `replan` stops the executor and discards the plan, so its checklist disappears and plan mode waits for a new `orchestrator_plan`. A call the plan has already moved past states the plan's id, its progress and running step, and the next move. A repeated `finish` on a finished plan, or a `resume` while the executor already works, succeeds and changes nothing (the resume note is not sent). Other calls are refused with that state: `resume` once every step is done points to `finish`; any call on a finished plan reports the message it answers as stale; `orchestrator_message` without a running executor says why and what to call. A risky executor command (`orchestrator:N`) waits until answered in its prompt. The system prompt section is the same in every phase, and a message after the conversation so far names the phase when it changes (and again after a compaction). The steps are listed above the editor while the mode is on. While the executor works, a dim row under the checklist header shows it is alive: a spinner, its last tool call and how long ago its last entry landed (`⠹ executor working · bash {"command":"npm test"} · 12s ago`), or `· executor waiting for an answer` after it asked; the row is gone when the executor stops, finishes, or the session ends.
-
-An executor run that fails on its model with a temporary error, after the runtime's retries (a rate limit, 429, 5xx, 529, overload, connection failure, cooldown, quota or usage limit; not an abort, 400, 401, 403 or auth error), does not stop the plan: the executor goes on in its own conversation on the next model of the pi-utils levels that list its model, in their order, skipping models without credentials and those tried since its last recorded step, with that entry's thinking level when it has one. The model change and a continue that reruns the turn are stored in one commit; the failed answer stays in the transcript but out of the model context, the recorded steps stay, the plan's executor label shows the new model, and a notice names the old and new model and the error. With no model left, or a model in no level, the plan goes to review as before, and the review names the models tried. A plan that runs directly in the session is covered by pi-utils' model-fallback instead.
-
-A replan, `/orchestrator off`, finish or a new plan stops the executor. Without auto-approval a restart revokes approval and stops it; with auto-approval the executor carries on from its saved conversation.
-
-The review the planner receives, after the last step or when the executor stops early, ends with **What the executor ran**: the newest fourteen `bash` commands with their exit status, the files it edited or wrote, and the same calls inside code mode scripts, read from the executor's conversation rather than from what it reported, one sanitized line each and at most 3000 characters. The planner checks the executor's evidence against it. While the executor works, the row under the checklist header shows its newest tool call and how long ago its last entry landed, on one line cut to the screen's width.
-
-The executor is told it owns each step's problem rather than its wording and takes the simplest reversible route that solves it, that a step's `files` are a starting area and each file changed outside them is named in the evidence, to read a failing command's output and change approach rather than rerun it unchanged, and to say plainly when a premise of the plan is wrong. It is told never to weaken, skip, comment out or delete a test or its assertions to pass a verification, to call `orchestrator_step(replan)` when the same verification command fails twice on one step or an API or assumption the plan relies on turns out different, and to cite files as repo-relative paths with 1-based line numbers and name the commands it ran with their exit status.
-
-## Review pane
-
-In interactive Pi, `/orchestrator review` opens the current plan in an overlay: its steps in a list (`✓` done, `●` running, `○` pending, `✎` with a note) and the selected step's task, files, verify checks, replan conditions and note below. `d` switches between the step and the working tree's `git diff` (the stat, untracked files, then the patch; cut at 2 MB). `n` edits the selected step's note inline: Enter saves it, an empty note removes it, Esc discards the edit. `a` then `y` approves the plan and runs it, as `/orchestrator approve` does; it is offered only while the plan waits for approval. `s` sends the notes to the planner as one `[plan review notes]` message, in step order, and clears them. Notes belong to the plan: they are kept when the pane closes and opens again, and dropped with a new plan. A plan that changed while the pane was open is neither approved nor sent its notes. Outside the TUI, use `/orchestrator status` and `/orchestrator approve`.
-
-## /grill-me and /goal
-
-`/grill-me [task]` sends a prompt that asks the session to align on the task's requirements before changing anything: explore the code first, then interview the user one question at a time (each naming the decision, the options with their tradeoffs and a recommendation), ask only about what changes scope, behavior, interfaces, data, cost or reversibility, and summarize the agreed requirements and acceptance criteria for the user to confirm. Without a task it uses the one the conversation is about.
-
-`/goal <task>` sends the task and turns goal mode on: a system prompt section, present only while a goal is active, tells the session to work until each deliverable has concrete evidence and then end its reply with `GOAL_COMPLETE` alone on its last line. A run that settles without that line gets a `[goal audit N/20]` follow-up asking for the evidence and the next missing piece of work; after 20 audits goal mode stops with a warning. A reply ending with the marker completes the goal, and an aborted run ends goal mode. While a separate executor runs a plan, no audit is sent: the planner's review message starts its next turn. `/goal status` (or `/goal` alone) shows the goal and the audits sent, `/goal off` ends it, and the status bar shows it while active. A goal does not outlive a session switch or a `/reload`.
-
-## Two sessions in a handoff, and what they cost
-
-The planner is the Pi session; the executor is a second conversation in the same durable runtime, with its own model, prompt and context. Nothing about the planner changes when a plan starts, so its cached prompt prefix stays valid. The price: the executor starts from the plan text alone and does not see the planner's conversation (put what it needs in the steps), each side pays for its own context, and the executor's edits reach the planner only through its step evidence and /orchestrator log. The executor keeps running while the user talks to the planner; both work in the same directory, so the planner does not edit files while a plan runs. Executor step calls are routed per executor conversation.
-
-## Safety boundary
-
-No tool is hidden in any phase. A `tool_call` hook blocks `edit` and `write` (also inside code mode) in PLAN, telling the session to record the change with `orchestrator_plan`, and for the planner in EXECUTE and REVIEW while a separate executor runs the plan, telling it to pass the change on with `orchestrator_message` or `orchestrator_plan`; a plan running directly in the session may edit. `bash` is not blocked: the phase message guides it, and the session's own tool permission hooks, such as pi-guards, may stop a call. Plan mode adds `orchestrator_plan`, `orchestrator_review` and `orchestrator_message` to the active tools and `/orchestrator off` takes `orchestrator_review` and `orchestrator_message` away again; the session's `orchestrator_step` is active only while a direct plan runs, so the tool list in the cached prompt prefix changes only when a direct plan starts or ends; no other tool is changed. Auto-approval follows the config alone, whether or not pi-guards is installed; when it is installed it still gates the executor's calls, and without it nothing does. The approval gate is an execution-mode permission boundary, not a sandbox: approved execution commands still require normal review. With auto-approval on (the default) there is no human gate between a plan and its execution: only the session's tool permission hooks, such as pi-guards, stand between the executor and a risky command, and without pi-guards nothing does. Turn it off with `/orchestrator auto off` where every plan must be reviewed first. Plans and evidence are model-authored session data. Persisted SQLite state is stored in the Pi session directory with owner-only permissions, and a second process cannot open the same session database concurrently; a lock left by a process that has exited is reclaimed on the next open. A tool call or command that first opens the runtime while the session shuts down fails with `Durable runtime closed while opening`, instead of reopening it. In-memory Pi sessions use in-memory Durable storage and do not survive process exit. The executor's MCP and code mode tools follow pi-swarm's rules: `$NAME` and `$$` expand in an MCP server's `env` and `headers`, and code mode scripts wait for a free slot (`max(4, cores)` at a time) instead of failing. The shared runtime comes from [@minhtri2710/pi-durable-shared](https://www.npmjs.com/package/@minhtri2710/pi-durable-shared); for a local checkout run `npm install --no-save --install-links ../pi-durable-shared` (not `npm link`, see that README). Run checks with `npm test`.
+Settings, the review steps and what happens after a restart are in the [reference](docs/reference.md).
