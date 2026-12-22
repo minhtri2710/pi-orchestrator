@@ -6,6 +6,7 @@ For people who already use pi-orchestrator and want the details. New here? Start
 - [Commands](#commands)
 - [Settings](#settings)
 - [How a plan runs](#how-a-plan-runs)
+- [Work for several workers](#work-for-several-workers)
 - [Reviewing a plan](#reviewing-a-plan)
 - [Working with an executor](#working-with-an-executor)
 - [When the executor's model fails](#when-the-executors-model-fails)
@@ -17,7 +18,7 @@ For people who already use pi-orchestrator and want the details. New here? Start
 
 ## Words used here
 
-- **Plan mode**: while it is on, Pi records a plan for every change to files, even a small one. Questions need no plan.
+- **Plan mode**: while it is on, Pi records a plan for every change that it or one executor makes, even a small one. Questions need no plan, and neither does work Pi hands to [several workers](#work-for-several-workers).
 - **Planner**: your own Pi session. It writes the plan and reviews the result, on the model you chose for the session.
 - **Executor**: a separate agent that carries out the plan, in its own conversation and on its own model.
 - **Direct plan**: a plan your session carries out itself, because no other model is set for the executor.
@@ -85,6 +86,12 @@ A direct plan has no review, because the same model would review itself. It ends
 When a plan ends, plan mode turns off unless `enabled` is on.
 
 A plan is direct when no executor is set, or when the executor has the same model and thinking level as your session. This is decided at the first approval and kept.
+
+## Work for several workers
+
+With [pi-teamwork](https://github.com/minhtri2710/pi-teamwork), [pi-workflow](https://github.com/minhtri2710/pi-workflow) or [pi-swarm](https://github.com/minhtri2710/pi-swarm) installed, Pi hands them the work that suits them, or that you ask for by name, without writing a plan first. That work does not wait for your approval, even with `/orchestrator auto off`: ask for a plan if you want to approve it first.
+
+While a plan runs or is in review, Pi is told not to start workers that change files, because they would work in the same folder. Nothing blocks it if it does.
 
 ## Reviewing a plan
 
