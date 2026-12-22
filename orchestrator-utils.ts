@@ -1,6 +1,7 @@
-import { MODEL_THINKING_LEVELS, type ModelThinkingLevel } from "@earendil-works/pi-ai/providers/model-schema";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { readJsonObject, writeJsonAtomic } from "@minhtri2710/pi-durable-shared/config-file";
+import { MODEL_THINKING_LEVELS } from "@minhtri2710/pi-durable-shared/levels";
 import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 
 export type Step = { id: string; task: string; files?: string[]; verify?: string[]; replanIf?: string[]; status: "pending" | "running" | "done" };

@@ -3,7 +3,7 @@ import test from "node:test";
 import { lstatSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ModelThinkingLevel } from "@earendil-works/pi-ai/providers/model-schema";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { GOAL_BLOCKED, GOAL_COMPLETE, GOAL_MAX_ROUNDS, goalAuditPrompt, goalBlocked, goalMarked, goalRules, grillMePrompt, lastAssistantText, advancePlan, blockedTool, phaseNote, phaseOf, runsDirect, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, planSituation, readConfig, recordedLine, reviewLine, rowValue, resumePlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
 
 function fixture(): import("./orchestrator-utils.ts").Plan {

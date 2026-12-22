@@ -18,8 +18,7 @@ import { plain } from "@minhtri2710/pi-durable-shared/status";
 import { ModelPicker } from "@minhtri2710/pi-durable-shared/model-picker";
 import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
-import { isTransientModelError, reportModelFallback, resolveLevel, TASK_LEVELS } from "@minhtri2710/pi-durable-shared/levels";
-import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
+import { isTransientModelError, MODEL_THINKING_LEVELS, reportModelFallback, resolveLevel, TASK_LEVELS } from "@minhtri2710/pi-durable-shared/levels";
 import { gitDiff, openReviewPane, reviewNotesMessage } from "./pane.ts";
 
 const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_message"];
