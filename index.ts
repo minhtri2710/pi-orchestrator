@@ -7,7 +7,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
 import { clampThinkingLevel, StringEnum } from "@earendil-works/pi-ai";
 import { advancePlan, applyRow, approvePlan, brief, goalAuditPrompt, goalBlocked, goalMarked, goalRules, GOAL_MAX_ROUNDS, grillMePrompt, hasOpenStep, planSituation, lastAssistantText, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, rowValue, planRole, runsDirect, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
-import { abortExecutor, switchExecutorModel, closeRuntime, executorActivity, guardRuntime, executorEntry, executorEvidence, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
+import { abortExecutor, switchExecutorModel, closeRuntime, executorActivity, guardRuntime, executorEntry, executorEvidence, executorLog, executorRunning, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, syncRuntimeModels, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
@@ -26,8 +26,8 @@ import { gitDiff, openReviewPane, reviewNotesMessage } from "./pane.ts";
 const handoffs = processState("pi-orchestrator.handoffs", () => new Map<string, ReturnType<typeof setTimeout>>());
 /** Runtimes nobody took over after a reload, still closing, by session: an instance that starts meanwhile waits, or the close would take the claims and the lock it opens with. */
 const closings = processState("pi-orchestrator.closings", () => new Map<string, Promise<void>>());
-/** Sessions whose executor such a close stopped, until an instance has told the user. */
-const interrupted = processState("pi-orchestrator.interrupted", () => new Set<string>());
+/** Sessions such a close ended while a plan was executing, with whether its executor was still at work, until an instance has told the user. */
+const interrupted = processState("pi-orchestrator.interrupted", () => new Map<string, boolean>());
 const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_message"];
 /** The tools that only make sense inside a plan; /orchestrator off takes them away again. */
 const PLAN_TOOLS = ["orchestrator_review", "orchestrator_message"];
@@ -411,11 +411,14 @@ export default function (pi: ExtensionAPI) {
     return "Every step is done. The plan is now with the planner for review. Stop here.";
   }
 
-  /** After a reload that took too long: says that the executor was stopped, and what became of the plan. */
+  /** After a reload that took too long: says that the executor was stopped, if it was, and what became of the plan. */
   function tellInterrupted(ctx: ExtensionContext) {
-    if (!interrupted.delete(ctx.sessionManager.getSessionId())) return;
+    const sid = ctx.sessionManager.getSessionId(), stopped = interrupted.get(sid);
+    interrupted.delete(sid);
+    // One that had ended by itself is followed up from the saved plan, as after any restart.
+    if (stopped === undefined || (!stopped && plan)) return;
     const now = executionApproved ? "It is running again." : plan ? "/orchestrator approve runs the plan again." : "The session is not saved, so the plan is gone.";
-    ctx.ui.notify(`The executor was stopped: pi-orchestrator was not loaded again in time after /reload. ${now}`, "warning");
+    ctx.ui.notify(`${stopped ? "The executor was stopped: pi" : "Pi"}-orchestrator was not loaded again in time after /reload. ${now}`, "warning");
   }
 
   async function loadState(ctx: ExtensionContext, recoverOnly: boolean, gen: number) {
@@ -901,11 +904,14 @@ export default function (pi: ExtensionAPI) {
       // The old ctx is invalid by the time we know the reload disabled this extension.
       const sid = reloadedSession, dir = ctx.sessionManager.getSessionDir();
       const owner = { sessionManager: { getSessionId: () => sid, getSessionDir: () => dir } } as ExtensionContext;
-      const executing = executionApproved && plan?.executor !== undefined;
+      const host = runtime, submissionId = executionApproved ? plan?.executor?.submissionId : undefined;
       const timer = setTimeout(() => {
         handoffs.delete(sid);
-        if (executing) interrupted.add(sid);
-        closings.set(sid, closeRuntime(owner).catch((error) => console.error("pi-orchestrator: failed to close after reload", error)).finally(() => { closings.delete(sid); }));
+        closings.set(sid, (async () => {
+          // Asked now, not at the reload: the executor may have finished in between.
+          if (host && submissionId !== undefined) interrupted.set(sid, await executorRunning(host, submissionId).catch(() => true));
+          await closeRuntime(owner);
+        })().catch((error) => console.error("pi-orchestrator: failed to close after reload", error)).finally(() => { closings.delete(sid); }));
       }, RELOAD_GRACE_MS);
       timer.unref?.();
       handoffs.set(sid, timer);

@@ -134,6 +134,12 @@ export async function abortExecutor(runtime: DurableRuntime, ref: ExecutorRef) {
   await (await runtime.harness.conversation(ref.conversationId as ConversationId, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT);
 }
 
+/** Whether the run that the submission started has not ended yet. */
+export async function executorRunning(runtime: DurableRuntime, submissionId: number): Promise<boolean> {
+  const record = await (await runtime.harness.submission(submissionId as SubmissionId, BACKGROUND_CONTEXT))?.status(BACKGROUND_CONTEXT);
+  return record?.status === "queued" || record?.status === "placed";
+}
+
 /** How a run of the executor ended: with an answer, because it was aborted, or without one; a run that ended unanswered keeps its reason and detail. */
 export type Outcome = { status: "done" | "aborted" | "failed"; text: string; reason?: string; detail?: JsonValue };
 /** Waits for the run that the submission started. One watcher per submission in this process, however many starts or reloads ask. */

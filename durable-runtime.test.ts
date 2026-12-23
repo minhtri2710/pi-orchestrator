@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { closeDurableRuntime, getDurableRuntime, isOpen } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -1621,6 +1622,43 @@ test("an instance loaded after its executor was stopped by a slow reload says so
       assert.match(told[0]!, then);
       await h.run("off", ctx);
       assert.deepEqual(await slowReload(ctx), [], "nothing was running");
+      await h.shutdown("quit", ctx);
+    }
+  } finally { t.mock.timers.reset(); await h.close(); }
+});
+
+test("an executor that finished during a slow reload is not reported as stopped; an unsaved plan still is reported as gone", async (t) => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    for (const ctx of [h.make("finished-in-reload", AGENT_DIR), h.make()]) {
+      let release!: () => void, asked = 0;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      h.faux.setResponses([async () => { asked++; await gate; return fauxAssistantMessage("all done"); }, h.hang] as never);
+      await h.start(ctx);
+      const plan = await h.plan(ctx);
+      await until(() => asked === 1);
+      const { harness } = await getDurableRuntime(ctx, "pi-orchestrator");
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      await h.shutdown("reload", ctx);
+      release();
+      // Under mocked timers: polled without one, until the executor's run is settled.
+      const submissionId = plan.details.executor.submissionId;
+      while (["queued", "placed"].includes((await (await harness.submission(submissionId, BACKGROUND_CONTEXT))!.status(BACKGROUND_CONTEXT)).status)) await new Promise((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(RELOAD_GRACE_MS);
+      t.mock.timers.reset();
+      h.state.notes.length = 0;
+      await h.start(ctx);
+      await h.modeOn(ctx);
+      const told = h.state.notes.filter((note) => /reload/.test(note));
+      if (ctx.sessionManager.getSessionDir()) {
+        assert.deepEqual(told, []);
+        await until(() => h.state.sent.some((message) => /^\[plan review\] The executor stopped before.*all done/.test(message.content)));
+      } else {
+        assert.equal(told.length, 1);
+        assert.doesNotMatch(told[0]!, /executor was stopped/);
+        assert.match(told[0]!, /plan is gone/);
+      }
+      await h.run("off", ctx);
       await h.shutdown("quit", ctx);
     }
   } finally { t.mock.timers.reset(); await h.close(); }
