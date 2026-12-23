@@ -26,6 +26,8 @@ import { gitDiff, openReviewPane, reviewNotesMessage } from "./pane.ts";
 const handoffs = processState("pi-orchestrator.handoffs", () => new Map<string, ReturnType<typeof setTimeout>>());
 /** Runtimes nobody took over after a reload, still closing, by session: an instance that starts meanwhile waits, or the close would take the claims and the lock it opens with. */
 const closings = processState("pi-orchestrator.closings", () => new Map<string, Promise<void>>());
+/** Sessions whose executor such a close stopped, until an instance has told the user. */
+const interrupted = processState("pi-orchestrator.interrupted", () => new Set<string>());
 const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_message"];
 /** The tools that only make sense inside a plan; /orchestrator off takes them away again. */
 const PLAN_TOOLS = ["orchestrator_review", "orchestrator_message"];
@@ -409,6 +411,13 @@ export default function (pi: ExtensionAPI) {
     return "Every step is done. The plan is now with the planner for review. Stop here.";
   }
 
+  /** After a reload that took too long: says that the executor was stopped, and what became of the plan. */
+  function tellInterrupted(ctx: ExtensionContext) {
+    if (!interrupted.delete(ctx.sessionManager.getSessionId())) return;
+    const now = executionApproved ? "It is running again." : plan ? "/orchestrator approve runs the plan again." : "The session is not saved, so the plan is gone.";
+    ctx.ui.notify(`The executor was stopped: pi-orchestrator was not loaded again in time after /reload. ${now}`, "warning");
+  }
+
   async function loadState(ctx: ExtensionContext, recoverOnly: boolean, gen: number) {
     if (activeRuntimeCtx && activeRuntimeCtx.sessionManager.getSessionId() !== ctx.sessionManager.getSessionId()) {
       const stale = activeRuntimeCtx;
@@ -429,6 +438,7 @@ export default function (pi: ExtensionAPI) {
       // The previous session's tools are still active: a session with no state has the mode off.
       reconcileMode();
       showFooter(ctx);
+      tellInterrupted(ctx);
       return;
     }
     const next = await openRuntime(ctx);
@@ -459,6 +469,7 @@ export default function (pi: ExtensionAPI) {
     const ended = !kept && Boolean(plan?.executor);
     if (ended) endExecutor(ctx);
     if (executionApproved) watchExecutor(ctx);
+    tellInterrupted(ctx);
     if (ended || revoked) void saveState().catch((error) => reportError(ctx, error));
   }
 
@@ -890,8 +901,10 @@ export default function (pi: ExtensionAPI) {
       // The old ctx is invalid by the time we know the reload disabled this extension.
       const sid = reloadedSession, dir = ctx.sessionManager.getSessionDir();
       const owner = { sessionManager: { getSessionId: () => sid, getSessionDir: () => dir } } as ExtensionContext;
+      const executing = executionApproved && plan?.executor !== undefined;
       const timer = setTimeout(() => {
         handoffs.delete(sid);
+        if (executing) interrupted.add(sid);
         closings.set(sid, closeRuntime(owner).catch((error) => console.error("pi-orchestrator: failed to close after reload", error)).finally(() => { closings.delete(sid); }));
       }, RELOAD_GRACE_MS);
       timer.unref?.();

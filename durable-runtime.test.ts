@@ -1596,3 +1596,32 @@ test("a reload as the executor is admitted leaves it to the instance that adopte
     await done("one");
   } finally { await h.run("off"); await h.close(); }
 });
+
+test("an instance loaded after its executor was stopped by a slow reload says so", async (t) => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const slowReload = async (ctx: any) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await h.shutdown("reload", ctx);
+    t.mock.timers.tick(RELOAD_GRACE_MS);
+    t.mock.timers.reset();
+    h.state.notes.length = 0;
+    await h.start(ctx);
+    await h.modeOn(ctx);
+    return h.state.notes.filter((note) => /reload/.test(note));
+  };
+  const saved = h.make("slow-reload", AGENT_DIR), unsaved = h.make();
+  try {
+    for (const [ctx, then] of [[saved, /stopped.*running again/], [unsaved, /stopped.*plan is gone/]] as const) {
+      const before = h.hung.started;
+      await h.start(ctx);
+      await h.plan(ctx);
+      await until(() => h.hung.started === before + 1);
+      const told = await slowReload(ctx);
+      assert.equal(told.length, 1);
+      assert.match(told[0]!, then);
+      await h.run("off", ctx);
+      assert.deepEqual(await slowReload(ctx), [], "nothing was running");
+      await h.shutdown("quit", ctx);
+    }
+  } finally { t.mock.timers.reset(); await h.close(); }
+});
