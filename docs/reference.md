@@ -170,6 +170,8 @@ Goal mode works with or without plan mode.
 | A direct plan runs | Allowed | Allowed |
 | Plan mode off | Allowed | Allowed |
 
+If Pi cannot load the plan state, for example because another process holds the session lock, edits, writes and worker starts are blocked. Close the other session and use `/reload`.
+
 Shell commands are never blocked here, so a model could still change a file through one. Plan mode asks it not to. It is a way of working, not a safety fence.
 
 With `autoApprove` on, nobody has to agree before a plan runs.

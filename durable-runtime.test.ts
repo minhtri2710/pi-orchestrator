@@ -1488,3 +1488,19 @@ test("RPC mode uses string[] widgets and setStatus without calling setFooter or 
     await h.close();
   }
 });
+
+test("a failed recovery blocks edits and starting workers until the session opens", async () => {
+  const h = await orchestratorHarness();
+  const invalid = h.make("failed", join(AGENT_DIR, "pi-orchestrator.json"));
+  try {
+    await h.start(invalid);
+    await h.modeOn(invalid);
+    const blocked = async (toolName: string) => (await h.handlers.tool_call({ toolName, input: {} }, invalid))?.block;
+    assert.equal(await blocked("edit"), true);
+    assert.equal(await blocked("run_workflow"), true);
+    assert.equal(await blocked("read"), undefined);
+    await h.start();
+    await h.modeOn();
+    assert.equal(await blocked("edit"), undefined);
+  } finally { await h.close(); }
+});

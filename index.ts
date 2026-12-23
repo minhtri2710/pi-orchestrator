@@ -540,6 +540,9 @@ export default function (pi: ExtensionAPI) {
   });
   // Blocks edit/write in PLAN, and for the planner while the executor works or the plan is in review; a plan running directly in the session may edit. Starting workers is blocked while an executor works or its plan is in review. Pi fires tool_call for codemode nested calls too; the executor runs in its own durable runtime and never passes here. The tool list is not touched (cached prefix).
   pi.on("tool_call", (event) => {
+    if (startupError !== undefined && blockedTool("execute", event.toolName, event.input)) {
+      return { block: true, reason: plain(`Cannot verify the orchestrator phase: ${startupError}. Resolve the error and reload before editing or starting workers.`) };
+    }
     if (!enabled) return;
     const reason = blockedTool(phaseOf(plan, executionApproved), event.toolName, event.input);
     return reason ? { block: true, reason } : undefined;
