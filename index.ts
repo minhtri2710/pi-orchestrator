@@ -1,13 +1,12 @@
 import { join } from "node:path";
-import { Type } from "typebox";
-import { DynamicBorder, getAgentDir, getMarkdownTheme, getSelectListTheme, getSettingsListTheme, type ExtensionAPI, type ExtensionContext, type ThemeColor } from "@earendil-works/pi-coding-agent";
-import { Box, Container, Markdown, replaceControlCharacters, SettingsList, Text, truncateToWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
+import { Container } from "@earendil-works/pi-tui";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type CompactionSettings } from "@earendil-works/pi-durable";
-import { clampThinkingLevel, StringEnum } from "@earendil-works/pi-ai";
-import { advancePlan, applyRow, approvePlan, brief, goalAuditPrompt, goalBlocked, goalMarked, goalRules, GOAL_MAX_ROUNDS, grillMePrompt, hasOpenStep, planSituation, lastAssistantText, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, type PaintKind, MODEL_ROWS, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, rowValue, planRole, runsDirect, THINKING_VALUES, validatePlanSteps, writeConfig, type Config, type ModelRow, type PhaseKind, type Plan, type Role, type Step } from "./orchestrator-utils.ts";
-import { abortExecutor, switchExecutorModel, closeRuntime, executorActivity, guardRuntime, executorEntry, executorEvidence, executorLog, executorRunning, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
+import { clampThinkingLevel } from "@earendil-works/pi-ai";
+import { advancePlan, applyRow, approvePlan, brief, hasOpenStep, planSituation, CONFIG_FILE, checklist, planLine, recordedLine, reviewLine, statusMarkdown, MODE_GUIDANCE, parseRole, blockedTool, phaseNote, phaseOf, readConfig, resumePlan, planRole, runsDirect, validatePlanSteps, writeConfig, type Config, type PhaseKind, type Plan, type Role } from "./orchestrator-utils.ts";
+import { abortExecutor, switchExecutorModel, closeRuntime, guardRuntime, executorEntry, executorEvidence, executorLog, executorRunning, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, syncRuntimeModels, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
@@ -17,11 +16,14 @@ import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-ar
 import { codemodeOf } from "@minhtri2710/pi-durable-shared/worker-codemode";
 import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { plain } from "@minhtri2710/pi-durable-shared/status";
-import { ModelPicker } from "@minhtri2710/pi-durable-shared/model-picker";
-import { selectWorkerTools, WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
+import { selectWorkerTools } from "@minhtri2710/pi-durable-shared/worker-tools";
 import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-routing";
-import { isTransientModelError, MODEL_THINKING_LEVELS, reportModelFallback, resolveLevel, TASK_LEVELS } from "@minhtri2710/pi-durable-shared/levels";
+import { isTransientModelError, reportModelFallback, resolveLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { gitDiff, openReviewPane, reviewNotesMessage } from "./pane.ts";
+import { createActivityWidget } from "./activity-widget.ts";
+import { createGoalMode } from "./goal-mode.ts";
+import { MessageSchema, PlanSchema, ReviewSchema, StepSchema } from "./tool-schemas.ts";
+import { ModelsView, planResult, planText, progress, registerRenderers } from "./views.ts";
 
 const handoffs = processState("pi-orchestrator.handoffs", () => new Map<string, ReturnType<typeof setTimeout>>());
 /** Runtimes nobody took over after a reload, still closing, by session: an instance that starts meanwhile waits, or the close would take the claims and the lock it opens with. */
@@ -33,99 +35,15 @@ const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_mes
 const PLAN_TOOLS = ["orchestrator_review", "orchestrator_message"];
 /** The session's own step tool, active only while a plan runs directly in the session. */
 const STEP_TOOL = "orchestrator_step";
-const stringEnum = <T extends readonly string[]>(values: T, options?: { description?: string }) => Type.Unsafe<T[number]>(StringEnum(values, options));
-const StepSchema = Type.Object({ action: stringEnum(["complete_step", "replan"] as const), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) });
-const PlanSchema = Type.Object({
-  goal: Type.String({ minLength: 1, maxLength: 4000, description: "The user's original problem; the review checks the result against it" }),
-  steps: Type.Array(Type.Object({ id: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 8000, description: "The problem this step solves and its observable outcome; a suggested fix is a proposal the executor weighs" }), files: Type.Optional(Type.Array(Type.String(), { maxItems: 100, description: "Starting area: the paths expected to change or worth reading first; not a lock" })), verify: Type.Optional(Type.Array(Type.String(), { maxItems: 20, description: "Commands or checks that prove the observable outcome" })), replanIf: Type.Optional(Type.Array(Type.String(), { maxItems: 20, description: "Findings that break the plan's premise and call for a replan" })) }), { minItems: 1, maxItems: 30 }),
-  level: Type.Optional(stringEnum(TASK_LEVELS, { description: "The plan's difficulty: the executor runs on the least busy available model of this configured level; unset or none available: the configured executor" })),
-  executor: Type.Optional(Type.Object({
-    tools: Type.Optional(Type.Array(Type.String({ description: WORKER_TOOLS_DESCRIPTION }), { description: "The tools the executor has, besides orchestrator_step and code mode; omitted: every tool it has by default" })),
-    model: Type.Optional(Type.String({ description: "provider/id for the executor of this plan, over level and the configured executor" })),
-    thinking: Type.Optional(stringEnum(MODEL_THINKING_LEVELS, { description: "The executor's thinking level for this plan" })),
-  }, { description: "The executor's tools and model for this plan" })),
-});
 type ReplanNote = { reason: string; at: string };
 type Persisted = { enabled: boolean; plan: Plan | null; lastReplan?: ReplanNote | null } & Record<string, JsonValue>;
 const OrchestratorState = defineDoc<Persisted>({ kind: "orchestrator.state", version: 1, scope: "session", initial: () => ({ enabled: false, plan: null, lastReplan: null }), checkpointWhen: (_value, _ops, info) => info.deltasSinceBase > 32 });
 const REPLAN_REASON_MAX = 500;
 const configFile = () => join(getAgentDir(), CONFIG_FILE);
-/** One step as the model reads it: its id, which orchestrator_step takes in place of the number, then its task, files, checks and replan conditions. */
-function stepText(step: Step, i: number, full = false) { if (step.status === "done" && !full) return `${i + 1}. [done] ${step.id}`; return `${i + 1}. [${step.status}] ${step.id}: ${step.task}${step.files?.length ? ` (files: ${step.files.join(", ")})` : ""}${step.verify?.length ? ` Verify: ${step.verify.join("; ")}` : ""}${step.replanIf?.length ? ` Replan if: ${step.replanIf.join("; ")}` : ""}`; }
-/** A done step is one line unless `full`: the final review checks every step's verify criteria, so it keeps them. */
-function planText(value: Plan, full = false) { return [`Plan ${value.id}: ${value.goal}`, ...value.steps.map((step, i) => stepText(step, i, full))].join("\n"); }
-/** Where the plan stands and the step it runs, for a result whose plan the model already holds from the message that started it. */
-function progress(value: Plan) {
-  const at = value.steps.findIndex((step) => step.status === "running");
-  return `Plan ${value.id} · ${planLine(value)}${at < 0 ? "" : `\n\nRunning step:\n${stepText(value.steps[at], at)}`}`;
-}
-
 function noteReplan(reason: string): ReplanNote {
   const clean = plain(reason).replace(/\s+/g, " ").trim();
   return { reason: clean.length > REPLAN_REASON_MAX ? `${clean.slice(0, REPLAN_REASON_MAX - 1)}…` : clean, at: new Date().toISOString() };
 }
-const toneOf = (action?: string) => {
-  if (action === "replan") return "warning";
-  if (action === "complete_step" || action === "finish") return "success";
-  return "accent";
-};
-
-/** A tool result that shows one line from its details (a snapshot of the plan) and opens to the whole plan and the text the model reads; an error, a partial or a result without a plan shows that text as is. */
-function planResult(label: string, line: (value: Plan, args: { action?: string; stepId?: string }) => string) {
-  return (result: { content: { type: string; text?: string }[]; details?: unknown }, options: { expanded: boolean; isPartial: boolean }, theme: { fg(color: ThemeColor, text: string): string; bold(text: string): string }, context: { isError: boolean; args: unknown; keyHint(id: string, description: string): string; lastComponent?: Component }) => {
-    const text = plain(result.content.map((part) => part.type === "text" ? part.text ?? "" : "").join("\n"));
-    const value = result.details as Plan | undefined;
-    const out = context.lastComponent instanceof Text ? context.lastComponent : new Text("", 0, 0);
-    if (options.isPartial || !value?.steps) {
-      out.setText(`${theme.fg("toolTitle", theme.bold(label))} ${context.isError ? theme.fg("error", text) : text}`);
-      return out;
-    }
-    const args = (context.args ?? {}) as { action?: string; stepId?: string };
-    const head = theme.fg(toneOf(args.action), plain(line(value, args)));
-    out.setText(options.expanded ? `${head}\n${plain(planText(value))}\n\n${text}` : `${head} ${theme.fg("dim", `(${context.keyHint("app.tools.expand", "to expand")})`)}`);
-    return out;
-  };
-}
-
-const ROW_HELP: Partial<Record<ModelRow, string>> = { auto: "on: a recorded plan runs at once; off: it waits for /orchestrator approve", default: "on: a session with no saved orchestrator state starts in plan mode" };
-const ROW_LABEL: Record<ModelRow, string> = { executor: "Executor", "executor.thinking": "Executor thinking", auto: "Auto-approve", default: "On in new sessions" };
-/** /orchestrator models: the executor, its thinking level, and auto-approval on one screen, framed like /settings. */
-class ModelsView implements Component {
-  private border: DynamicBorder;
-  private list: SettingsList;
-  private hint: string;
-  constructor(hint: string, config: Config, models: string[], border: (text: string) => string, onChange: (row: ModelRow, value: string) => void, done: () => void) {
-    this.border = new DynamicBorder(border);
-    this.hint = hint;
-    const rowHelp = (row: ModelRow) => {
-      const help = ROW_HELP[row];
-      if (help !== undefined) return help;
-      if (row.endsWith("thinking")) return "Thinking level for the executor; default keeps the session's";
-      return "Model for the executor; off runs it on the session's model";
-    };
-    const rowFields = (row: ModelRow) => {
-      if (row === "auto" || row === "default") return { values: ["on", "off"] };
-      if (row.endsWith("thinking")) return { values: THINKING_VALUES };
-      return { submenu: (current: string, close: (value?: string) => void) => new ModelPicker(["off", ...(current === "off" || models.includes(current) ? models : [current, ...models])], getSelectListTheme(), close, current) };
-    };
-    const items = MODEL_ROWS.map((row) => ({
-      id: row, label: ROW_LABEL[row], currentValue: rowValue(config, row),
-      description: rowHelp(row),
-      // A saved model that lost its credentials stays listed, so the cursor never lands on `off` for it.
-      ...rowFields(row),
-    }));
-    this.list = new SettingsList(items, items.length, getSettingsListTheme(), (row, value) => onChange(row as ModelRow, value), done);
-  }
-  /** After a save, or one refused: the rows show what the file holds. */
-  show(config: Config) { for (const row of MODEL_ROWS) this.list.updateValue(row, rowValue(config, row)); }
-  handleInput(data: string) { this.list.handleInput(data); }
-  render(width: number) {
-    const [line] = this.border.render(width);
-    return [line, truncateToWidth("Orchestrator models", width), ...wrapTextWithAnsi(this.hint, width), "", ...this.list.render(width), line];
-  }
-  invalidate() { this.list.invalidate(); }
-}
-
 export default function (pi: ExtensionAPI) {
   // Worker warming and the code mode budget read this instance's Pi settings; Pi's MCP changes reach the worker connections.
   configureWorkerHost(pi);
@@ -157,17 +75,9 @@ export default function (pi: ExtensionAPI) {
   let watchCancel = withCancel(BACKGROUND_CONTEXT);
   /** Submissions whose end a watcher in this process is waiting for. */
   const watching = new Set<number>();
-  /**
-   * Goal mode: the goal set with /goal, the audit prompts sent for it, and whether the last run's reply marked it met or
-   * blocked on the user.
-   * In memory only: it belongs to this session's live conversation, so a session switch, a reload or quitting ends it.
-   */
-  let goal: { task: string; rounds: number; marked: boolean; blocked: boolean } | undefined;
   /** The user's /orchestrator review notes on the current plan, by step id: kept while the pane closes and opens again, dropped with the plan or once sent. */
   let reviewNotes: { planId: string; notes: Map<string, string> } | undefined;
-  const GOAL_STATUS = "pi-orchestrator-goal";
-  const goalStatus = (ctx: ExtensionContext) => ctx.ui.setStatus(GOAL_STATUS, goal ? `goal · ${goal.rounds ? `audit ${goal.rounds}/${GOAL_MAX_ROUNDS} · ` : ""}${brief(goal.task, 40)}` : undefined);
-  const endGoal = (ctx: ExtensionContext, note?: string, level: "info" | "warning" = "info") => { if (!goal) return; goal = undefined; goalStatus(ctx); if (note) ctx.ui.notify(note, level); };
+  const goalMode = createGoalMode(pi, () => enabled && phaseOf(plan, executionApproved) === "execute");
 
   function loadConfig(ctx: ExtensionContext) {
     try { config = readConfig(configFile()); configError = undefined; }
@@ -204,97 +114,8 @@ export default function (pi: ExtensionAPI) {
     }, BACKGROUND_CONTEXT);
   }
 
-  const phaseStatus = () => {
-    if (!enabled) return undefined;
-    if (executionApproved) {
-      const execSpec = plan?.executor?.model;
-      return execSpec ? `orchestrator · executing · ${execSpec}` : "orchestrator · executing";
-    }
-    if (plan?.approved && plan.phase === "review") return "orchestrator · reviewing";
-    return "orchestrator · planning";
-  };
+  const { syncActivity, showFooter, resetActivity } = createActivityWidget(() => ({ enabled, executionApproved, plan, runtime, generation }));
 
-  /**
-   * The live row under the checklist header: a spinner, the executor's last tool call and how long ago its last entry landed.
-   * One interval runs only while the executor is working; `syncActivity` starts, keeps or stops it from the plan's state, and
-   * every change of that state ends in it (through showFooter, or directly where only the executor's question changes).
-   * The widget reads this state when it renders, so a tick asks the widget's TUI for a repaint and re-registers nothing.
-   */
-  const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-  const REFRESH_TICKS = 3;
-  const activity: { frame: number; info: ExecutorActivity; asking: boolean; live: boolean } = { frame: 0, info: {}, asking: false, live: false };
-  let pulse: { timer: ReturnType<typeof setInterval>; id: number } | undefined;
-  let pulses = 0;
-  let repaint: (() => void) | undefined;
-  const activityLine = () => {
-    if (!activity.live) return undefined;
-    if (activity.asking) return "· executor waiting for an answer";
-    const { lastTool, lastAt } = activity.info;
-    return [`${SPINNER[activity.frame % SPINNER.length]} executor working`, ...(lastTool ? [lastTool] : []), ...(lastAt !== undefined ? [`${Math.max(0, Math.round((Date.now() - lastAt) / 1000))}s ago`] : [])].join(" · ");
-  };
-  function stopActivity() {
-    if (pulse) { clearInterval(pulse.timer); pulse = undefined; }
-    pulses++;
-    activity.live = false; activity.asking = false; activity.info = {}; activity.frame = 0;
-  }
-  function syncActivity(ctx: ExtensionContext) {
-    const executor = enabled && executionApproved && ctx.mode === "tui" ? plan?.executor : undefined;
-    if (!executor) { const was = activity.live; stopActivity(); if (was) repaint?.(); return; }
-    activity.live = true; activity.asking = Boolean(executor.asking);
-    if (activity.asking) { if (pulse) { clearInterval(pulse.timer); pulse = undefined; pulses++; } repaint?.(); return; }
-    if (pulse) return;
-    const id = ++pulses, gen = generation;
-    const refresh = async () => {
-      const host = runtime, ref = plan?.executor;
-      if (!host || !ref) return;
-      try {
-        const info = await executorActivity(host, ref);
-        // A read that finished after the row stopped, or for another executor, is dropped.
-        if (pulse?.id === id) { activity.info = info; repaint?.(); }
-      } catch { /* the last line stays */ }
-    };
-    let ticks = 0;
-    const timer = setInterval(() => {
-      if (gen !== generation) { stopActivity(); repaint?.(); return; }
-      activity.frame++;
-      if (++ticks % REFRESH_TICKS === 0) void refresh();
-      repaint?.();
-    }, 1000);
-    timer.unref();
-    pulse = { timer, id };
-    void refresh();
-    repaint?.();
-  }
-
-  function showFooter(ctx: ExtensionContext) {
-    if (!ctx.hasUI) return;
-    ctx.ui.setStatus("pi-orchestrator", phaseStatus());
-    syncActivity(ctx);
-    // One screen row per line: a wrapped line would push the checklist off a narrow screen.
-    // A snapshot, painted with the theme the widget is built with.
-    const shown = enabled && checklist(plan) ? structuredClone(plan) : undefined;
-    if (!shown || ctx.mode !== "tui") repaint = undefined;
-    if (ctx.mode !== "tui") {
-      // RPC mode ignores component factories; send plain sanitized lines instead.
-      const lines = shown ? checklist(shown, 9, (_kind, line) => replaceControlCharacters(line)) : undefined;
-      ctx.ui.setWidget("pi-orchestrator-steps", lines, { placement: "aboveEditor" });
-      return;
-    }
-    const COLOR: Record<PaintKind, ThemeColor> = { header: "accent", more: "dim", done: "success", running: "accent", pending: "muted" };
-    ctx.ui.setWidget("pi-orchestrator-steps", shown ? (tui, theme) => {
-      repaint = () => tui?.requestRender();
-      const paint = (kind: PaintKind, line: string) => { const text = theme.fg(COLOR[kind], replaceControlCharacters(line)); return kind === "header" ? theme.bold(text) : text; };
-      return {
-        render: (width: number) => {
-          const row = activityLine();
-          const lines = checklist(shown, row ? 8 : 9, paint)!;
-          if (row) lines.splice(1, 0, theme.fg("dim", replaceControlCharacters(row)));
-          return lines.map((line) => truncateToWidth(line, width, "…"));
-        },
-        invalidate() {},
-      };
-    } : undefined, { placement: "aboveEditor" });
-  }
   /** Load errors go to the status line. */
   const reportError = (ctx: ExtensionContext, error: unknown) => ctx.ui.setStatus("pi-orchestrator", error instanceof Error ? error.message : String(error));
 
@@ -556,9 +377,7 @@ export default function (pi: ExtensionAPI) {
   }
   // A section, not a returned systemPrompt: that would force the whole prompt and override other extensions' sections. The section is the same in every phase; a change of phase is told once, in a message after the conversation so far, so the cached prefix is never rewritten.
   pi.on("before_agent_start", async (event, ctx) => {
-    // Its own section, present only while a goal is active: setting or ending a goal changes the prompt once.
-    // A new run, the user's answer to a block included, starts unmarked: only its own reply can mark the goal met or blocked.
-    if (goal) { goal.marked = false; goal.blocked = false; event.systemPromptOptions.sections.goal = goalRules(goal.task); }
+    goalMode.beforeAgentStart(event.systemPromptOptions.sections);
     try { await ensureInitialized(ctx, true); await starting; if (startupError !== undefined) throw startupError; } catch (error) { reportError(ctx, error); return; }
     if (!enabled) { announced = undefined; return; }
     event.systemPromptOptions.sections.orchestrator = MODE_GUIDANCE;
@@ -576,45 +395,13 @@ export default function (pi: ExtensionAPI) {
     const reason = blockedTool(phaseOf(plan, executionApproved), event.toolName, event.input);
     return reason ? { block: true, reason } : undefined;
   });
-  pi.on("agent_end", (event) => { if (!goal) return; const text = lastAssistantText(event.messages); goal.marked = goalMarked(text); goal.blocked = goalBlocked(text); });
-  /**
-   * A run that settles with the goal not marked met gets an audit-and-continue prompt, up to GOAL_MAX_ROUNDS; one marked
-   * blocked waits for the user, whose next message starts the next run. An aborted
-   * run ends goal mode: the user stopped it. While a separate executor runs a plan, the planner's turns end by design and
-   * its review message starts the next one, so no prompt is sent then.
-   */
-  pi.on("agent_settled", (event, ctx) => {
-    if (!goal) return;
-    if (event.aborted) { endGoal(ctx, "Goal mode ended: the run was aborted.", "warning"); return; }
-    if (goal.marked) { endGoal(ctx, `Goal complete: ${brief(goal.task, 80)}`); return; }
-    if (goal.blocked) return;
-    if (enabled && phaseOf(plan, executionApproved) === "execute") return;
-    if (goal.rounds >= GOAL_MAX_ROUNDS) { endGoal(ctx, `Goal mode stopped after ${GOAL_MAX_ROUNDS} audits without GOAL_COMPLETE; set it again with /goal to go on.`, "warning"); return; }
-    goal.rounds++;
-    goalStatus(ctx);
-    pi.sendMessage({ customType: "pi-orchestrator", details: { title: `Goal audit ${goal.rounds}/${GOAL_MAX_ROUNDS}` }, content: goalAuditPrompt(goal.task, goal.rounds), display: true }, { deliverAs: "followUp", triggerTurn: true });
-  });
+  goalMode.registerEvents();
   // A compaction may summarize the message that told the phase away, and another model may not have followed the plan's
   // messages: the next turn tells the phase again, with a checkpoint of the plan built from its state at that moment.
   pi.on("session_compact", () => { announced = undefined; });
   pi.on("session_tree", () => { announced = undefined; });
   pi.on("model_select", () => { announced = undefined; });
-  // The model reads `content`; the screen shows the title, and the whole plan once expanded. A message without a title keeps Pi's own rendering.
-  pi.registerMessageRenderer<{ title?: string }>("pi-orchestrator", (message, { expanded, outputPad, keyHint }, theme) => {
-    const title = message.details?.title && plain(message.details.title);
-    if (!title) return undefined;
-    const body = plain(typeof message.content === "string" ? message.content : message.content.map((part) => part.type === "text" ? part.text : "").join("\n"));
-    const box = new Box(outputPad, 1, (value) => theme.bg("customMessageBg", value));
-    box.addChild(new Text(expanded ? `${theme.fg("accent", "●")} ${title}\n${body}` : `${theme.fg("accent", "●")} ${title} ${theme.fg("dim", `(${keyHint("app.tools.expand", "to expand")})`)}`, 0, 0));
-    return box;
-  });
-  // The tool row shows only its result's summary line: the call's arguments would repeat the plan and the evidence.
-  pi.registerEntryRenderer<{ markdown?: string }>("pi-orchestrator-status", (entry, _options, theme) => {
-    if (!entry.data?.markdown) return undefined;
-    const box = new Box(1, 1, (value) => theme.bg("customMessageBg", value));
-    box.addChild(new Markdown(entry.data.markdown, 0, 0, getMarkdownTheme()));
-    return box;
-  });
+  registerRenderers(pi);
   pi.registerTool({
     name: "orchestrator_plan", label: "Orchestrator Plan", exposure: "model-only", executionMode: "sequential",
     promptSnippet: "Record a plan for changes while orchestrator plan mode is on",
@@ -647,7 +434,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: "orchestrator_review", label: "Orchestrator Review", exposure: "model-only", defaultActive: false, executionMode: "sequential", description: "Planner only: decide on a plan the executor handed back, after its last step or because it stopped early. resume sends the executor back to work, finish closes the plan once everything is proven, replan stops the executor and discards the plan. The executor records its own steps; this tool does not complete them. A call the plan has moved past (a stale [plan review]) returns the plan's current state and the next move.", parameters: Type.Object({ action: stringEnum(["replan", "finish", "resume"] as const), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
+    name: "orchestrator_review", label: "Orchestrator Review", exposure: "model-only", defaultActive: false, executionMode: "sequential", description: "Planner only: decide on a plan the executor handed back, after its last step or because it stopped early. resume sends the executor back to work, finish closes the plan once everything is proven, replan stops the executor and discards the plan. The executor records its own steps; this tool does not complete them. A call the plan has moved past (a stale [plan review]) returns the plan's current state and the next move.", parameters: ReviewSchema,
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_review", (value, args) => reviewLine(args.action, value)),
     async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -693,7 +480,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: "orchestrator_message", label: "Orchestrator Message", exposure: "model-only", defaultActive: false, executionMode: "sequential", description: "Planner only: send the running executor a message. It steers the executor mid-run, or starts it again when it waits for an answer to its question. Use it to pass on what the user says, or to answer an [executor question]. Without a running executor it sends nothing and returns the plan's state and the next move.", parameters: Type.Object({ text: Type.String({ minLength: 1, maxLength: 4000 }) }),
+    name: "orchestrator_message", label: "Orchestrator Message", exposure: "model-only", defaultActive: false, executionMode: "sequential", description: "Planner only: send the running executor a message. It steers the executor mid-run, or starts it again when it waits for an answer to its question. Use it to pass on what the user says, or to answer an [executor question]. Without a running executor it sends nothing and returns the plan's state and the next move.", parameters: MessageSchema,
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_message", (value) => `Message sent to the executor · ${planLine(value)}`),
     async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -855,48 +642,22 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.notify("Usage: /orchestrator on|off|status|review|approve|log [limit] [before]|log entry <id>|models|executor|auto on|off|default on|off", "info");
     },
   });
-  pi.registerCommand("grill-me", {
-    description: "Align on a task's requirements first: the agent explores the code, then interviews you one question at a time",
-    handler: async (args, ctx) => { pi.sendUserMessage(grillMePrompt(args), ctx.isIdle() ? undefined : { deliverAs: "followUp" }); },
-  });
-  pi.registerCommand("goal", {
-    description: "Goal mode: /goal <task> works until the goal is proven met (GOAL_COMPLETE), /goal status, /goal off",
-    getArgumentCompletions: (prefix) => {
-      const values = ["status", "off"];
-      const hits = values.filter((value) => value.startsWith(prefix));
-      return hits.length ? hits.map((value) => ({ value, label: value })) : null;
-    },
-    handler: async (args, ctx) => {
-      const task = args.trim();
-      if (!task || task === "status") {
-        ctx.ui.notify(goal ? plain(`Goal: ${goal.task}\nAudits sent: ${goal.rounds}/${GOAL_MAX_ROUNDS}`) : "No goal is active. Set one with /goal <task>.", "info");
-        return;
-      }
-      if (task === "off") {
-        if (!goal) { ctx.ui.notify("No goal is active.", "info"); return; }
-        endGoal(ctx, "Goal mode off.");
-        return;
-      }
-      goal = { task, rounds: 0, marked: false, blocked: false };
-      goalStatus(ctx);
-      pi.sendUserMessage(task, { deliverAs: "followUp" });
-    },
-  });
+  goalMode.registerCommands();
   pi.on("session_start", (_event, ctx) => {
     const sid = ctx.sessionManager.getSessionId();
     clearTimeout(handoffs.get(sid));
     handoffs.delete(sid);
-    goal = undefined; reviewNotes = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined);
-    stopActivity(); repaint = undefined; announced = undefined; fresh = false; startupError = undefined;
+    reviewNotes = undefined; goalMode.reset(ctx);
+    resetActivity(); announced = undefined; fresh = false; startupError = undefined;
     watchCancel.cancel(); watchCancel = withCancel(BACKGROUND_CONTEXT); current = ctx; loadConfig(ctx);
     const gen = ++generation;
     initialized = false; initializing = undefined; runtime = undefined;
     starting = ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => { if (gen === generation) { startupError = error; reportError(ctx, error); } });
   });
   pi.on("session_shutdown", async (event, ctx) => {
-    goal = undefined; reviewNotes = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined); generation++;
+    reviewNotes = undefined; goalMode.reset(ctx); generation++;
     reloadedSession = event.reason === "reload" ? ctx.sessionManager.getSessionId() : undefined;
-    stopActivity(); repaint = undefined; watchCancel.cancel(); watching.clear();
+    resetActivity(); watchCancel.cancel(); watching.clear();
     if (plan?.executor) setStepHandler(plan.executor.conversationId, undefined);
     current = undefined;
     if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {});
