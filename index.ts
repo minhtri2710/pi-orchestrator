@@ -516,14 +516,21 @@ export default function (pi: ExtensionAPI) {
     const next = value.steps.find((step) => step.status === "running");
     executionApproved = true; reconcileMode();
     let ref: ExecutorRef;
-    try { ref = await startExecutor(host, ctx.cwd, settings, `Execute the approved plan now. Current step: ${next?.id ?? "none"}. Record each verified step with orchestrator_step.\n\n${planText(value)}`, `plan-${value.id}`, onStep); }
-    catch (error) { if (plan === value) { advancePlan(value, "replan"); executionApproved = false; reconcileMode(); await settle(ctx); } throw error; }
+    try {
+      ref = await startExecutor(host, ctx.cwd, settings, `Execute the approved plan now. Current step: ${next?.id ?? "none"}. Record each verified step with orchestrator_step.\n\n${planText(value)}`, `plan-${value.id}`, onStep, async (tx, admitted) => {
+        const state = await tx.doc(OrchestratorState);
+        if (gen !== generation || plan !== value || !enabled || !executionApproved) throw new Error("Plan changed while starting the executor");
+        state.plan = { ...value, executor: { ...admitted, model: label } };
+      });
+    } catch (error) { if (plan === value) { advancePlan(value, "replan"); executionApproved = false; reconcileMode(); await settle(ctx); } throw error; }
     if (gen !== generation || plan !== value || !enabled || !executionApproved) { void abortExecutor(host, ref).catch(() => {}); return; }
     value.executor = { ...ref, model: label };
     announced = "execute";
-    pi.sendMessage({ customType: "pi-orchestrator", details: { title: `Executing plan · ${planLine(value)}` }, content: `${phaseNote("execute")}\n\nExecutor: ${label}. Its work: /orchestrator log.\n\n${planText(value)}`, display: true }, { triggerTurn: false });
-    // The executor runs once admitted: it is watched even when the save after it fails, and after the execute note so a fast failure's review message lands after it.
-    try { await settle(ctx); } finally { watchExecutor(ctx); }
+    // Admission already stored the approved plan. Announce it before watching a fast failure.
+    try {
+      showFooter(ctx);
+      pi.sendMessage({ customType: "pi-orchestrator", details: { title: `Executing plan · ${planLine(value)}` }, content: `${phaseNote("execute")}\n\nExecutor: ${label}. Its work: /orchestrator log.\n\n${planText(value)}`, display: true }, { triggerTurn: false });
+    } finally { watchExecutor(ctx); }
   }
   // A section, not a returned systemPrompt: that would force the whole prompt and override other extensions' sections. The section is the same in every phase; a change of phase is told once, in a message after the conversation so far, so the cached prefix is never rewritten.
   pi.on("before_agent_start", async (event, ctx) => {

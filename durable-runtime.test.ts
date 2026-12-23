@@ -1504,3 +1504,20 @@ test("a failed recovery blocks edits and starting workers until the session open
     assert.equal(await blocked("edit"), undefined);
   } finally { await h.close(); }
 });
+
+test("executor admission survives a crash before the execution announcement finishes", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    // The UI fails at the announcement; recover using only what was already committed then.
+    const push = h.state.sent.push;
+    h.state.sent.push = () => { throw new Error("announcement interrupted"); };
+    await assert.rejects(h.plan(), /announcement interrupted/);
+    h.state.sent.push = push;
+    await h.shutdown("reload");
+    await h.start();
+    await h.modeOn();
+    assert.equal((await h.handlers.tool_call({ toolName: "run_workflow", input: {} }, h.ctx))?.block, true);
+    await done("one");
+    await h.review("finish");
+  } finally { await h.run("off"); await h.close(); }
+});

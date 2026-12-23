@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context"
 import { getAgentDir, type ExtensionContext, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { fallbackModel, readLevels, TASK_LEVELS, type ResolvedLevel } from "@minhtri2710/pi-durable-shared/levels";
-import { configure, ConversationBusy, defineExtension, defineSignal, defineTool, type CompactionSettings, type ConversationId, type EntryId, type Extension, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
+import { configure, ConversationBusy, defineExtension, defineSignal, defineTool, type CompactionSettings, type ConversationId, type EntryId, type Extension, type SubmissionId, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
 import { searchTools } from "@minhtri2710/pi-durable-shared/search-tools";
 import { workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { closeWorkerHost, holdWorkers, releaseWorkers } from "@minhtri2710/pi-durable-shared/worker-host";
@@ -104,32 +104,30 @@ export type ExecutorSettings = { tools?: ToolRegistration[]; model: { provider: 
 const answerText = (model: readonly { content: unknown }[] | undefined) => (model ?? []).map((message) => textOf(message.content)).join("\n");
 
 /** Creates the executor's conversation and gives it the plan as its first input. */
-export async function startExecutor(runtime: DurableRuntime, cwd: string, settings: ExecutorSettings, content: string, requestId: string, onStep?: StepHandler): Promise<ExecutorRef> {
+export async function startExecutor(runtime: DurableRuntime, cwd: string, settings: ExecutorSettings, content: string, requestId: string, onStep: StepHandler, record: (tx: Tx, ref: ExecutorRef) => Promise<void>): Promise<ExecutorRef> {
   const agent = await workerAgentOptions(runtime, { model: settings.model, thinkingLevel: settings.thinking, cwd, agentDir: getAgentDir(), compaction: settings.compaction, codemode: settings.codemode, instructions: executorInstructions(cwd), ...(settings.tools ? { tools: settings.tools, extraTools: [stepTool] } : {}) });
   const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent } as never, BACKGROUND_CONTEXT);
   const conversationId = conversation.id as number;
-  if (onStep) setStepHandler(conversationId, onStep);
+  setStepHandler(conversationId, onStep);
   try {
-    return { conversationId, submissionId: await admit(runtime, conversationId, content, requestId, false) };
+    return await conversation.commit(async (tx) => {
+      const submissionId = await conversation.admit(tx, { type: "input", content, requestId });
+      const ref = { conversationId, submissionId };
+      await record(tx, ref);
+      return ref;
+    }, BACKGROUND_CONTEXT);
   } catch (error) {
-    if (onStep) setStepHandler(conversationId, undefined);
+    setStepHandler(conversationId, undefined);
     throw error;
   }
 }
 
-async function admit(runtime: DurableRuntime, conversationId: number, content: string, requestId: string | undefined, steer: boolean): Promise<number> {
-  const conversation = await runtime.harness.conversation(conversationId as ConversationId, BACKGROUND_CONTEXT);
-  if (!conversation) throw new Error("The executor's conversation is missing");
-  let id = 0;
-  await conversation.commit(async (tx) => {
-    const sent = requestId ? await tx.submissionByRequest(conversation.id, requestId) : undefined;
-    id = sent ? sent.id as number : await conversation.admit(tx, { type: "input", content, ...(requestId ? { requestId } : {}), ...(steer ? { whenBusy: "steer" as const } : {}) }) as number;
-  }, BACKGROUND_CONTEXT);
-  return id;
-}
-
 /** Sends the executor a message: it steers a run in progress and starts a new run when the executor is idle. */
-export const sendToExecutor = (runtime: DurableRuntime, ref: ExecutorRef, content: string) => admit(runtime, ref.conversationId, content, undefined, true);
+export async function sendToExecutor(runtime: DurableRuntime, ref: ExecutorRef, content: string) {
+  const conversation = await runtime.harness.conversation(ref.conversationId as ConversationId, BACKGROUND_CONTEXT);
+  if (!conversation) throw new Error("The executor's conversation is missing");
+  return conversation.commit((tx) => conversation.admit(tx, { type: "input", content, whenBusy: "steer" }), BACKGROUND_CONTEXT);
+}
 
 export async function abortExecutor(runtime: DurableRuntime, ref: ExecutorRef) {
   setStepHandler(ref.conversationId, undefined);

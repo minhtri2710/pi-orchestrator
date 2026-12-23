@@ -141,7 +141,7 @@ A direct plan runs in your session, so its model is not switched here. pi-utils 
 
 ## Closing and reopening Pi
 
-The plan and its progress are saved with the session.
+The plan and its progress are saved with the session. Pi records which executor owns a plan at the same time it starts that executor, before announcing it.
 
 - With `autoApprove` on, a running executor carries on when you open the session again.
 - With `autoApprove` off, the executor stops and the plan needs your approval again. Finished steps stay finished.
