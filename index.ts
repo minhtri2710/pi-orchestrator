@@ -24,6 +24,8 @@ import { isTransientModelError, MODEL_THINKING_LEVELS, reportModelFallback, reso
 import { gitDiff, openReviewPane, reviewNotesMessage } from "./pane.ts";
 
 const handoffs = processState("pi-orchestrator.handoffs", () => new Map<string, ReturnType<typeof setTimeout>>());
+/** Runtimes nobody took over after a reload, still closing, by session: an instance that starts meanwhile waits, or the close would take the claims and the lock it opens with. */
+const closings = processState("pi-orchestrator.closings", () => new Map<string, Promise<void>>());
 const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_message"];
 /** The tools that only make sense inside a plan; /orchestrator off takes them away again. */
 const PLAN_TOOLS = ["orchestrator_review", "orchestrator_message"];
@@ -414,6 +416,7 @@ export default function (pi: ExtensionAPI) {
       runtime = undefined;
       await closeRuntime(stale).catch(() => {});
     }
+    await closings.get(ctx.sessionManager.getSessionId());
     if (gen !== generation) return;
     if (recoverOnly && !(await hasDurableRuntime(ctx, "pi-orchestrator"))) {
       if (gen !== generation) return;
@@ -887,7 +890,7 @@ export default function (pi: ExtensionAPI) {
       const owner = { sessionManager: { getSessionId: () => sid, getSessionDir: () => dir } } as ExtensionContext;
       const timer = setTimeout(() => {
         handoffs.delete(sid);
-        void closeRuntime(owner).catch((error) => console.error("pi-orchestrator: failed to close after reload", error));
+        closings.set(sid, closeRuntime(owner).catch((error) => console.error("pi-orchestrator: failed to close after reload", error)).finally(() => { closings.delete(sid); }));
       }, RELOAD_GRACE_MS);
       timer.unref?.();
       handoffs.set(sid, timer);

@@ -1544,3 +1544,29 @@ test("a reload lets the next instance adopt the executor but closes an abandoned
     await until(() => h.hung.aborted === 1);
   } finally { t.mock.timers.reset(); await h.close(); }
 });
+
+test("an instance that starts while an abandoned runtime closes waits for it and keeps its worker claims", async (t) => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const ctx = h.make("closing", AGENT_DIR), holder = "pi-orchestrator:closing";
+  const held = () => ["pi-worker-mcp", "pi-worker-codemode"].map((key) => [...((globalThis as any)[Symbol.for(key)]?.holders ?? [])].includes(holder));
+  let release!: () => void, asked = 0;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  // This model does not stop when it is aborted, so the close lasts until `release`.
+  h.faux.setResponses([async () => { asked++; await gate; return fauxAssistantMessage("late"); }, h.hang, h.hang] as never);
+  try {
+    await h.start(ctx);
+    await h.plan(ctx);
+    await until(() => asked === 1);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await h.shutdown("reload", ctx);
+    t.mock.timers.tick(RELOAD_GRACE_MS);
+    t.mock.timers.reset();
+    await h.start(ctx);
+    const ready = h.modeOn(ctx);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release();
+    assert.equal(await ready, true);
+    assert.deepEqual(held(), [true, true]);
+    assert.ok(isOpen(ctx, "pi-orchestrator", await getDurableRuntime(ctx, "pi-orchestrator")));
+  } finally { t.mock.timers.reset(); release(); await h.run("off", ctx); await h.shutdown("quit", ctx); await h.close(); }
+});
