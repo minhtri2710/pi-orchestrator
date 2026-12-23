@@ -146,6 +146,8 @@ The plan and its progress are saved with the session. Pi records which executor 
 - With `autoApprove` on, a running executor carries on when you open the session again.
 - With `autoApprove` off, the executor stops and the plan needs your approval again. Finished steps stay finished.
 
+A `/reload` gives the next instance five seconds to take over. If the extension was disabled, Pi closes its runtime and releases the session lock after that wait.
+
 ## Goal mode
 
 `/goal <task>` sends the task and keeps Pi working on it. When Pi stops without showing that everything is done, it is asked to check its work and continue, up to 20 times.

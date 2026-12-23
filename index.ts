@@ -10,6 +10,8 @@ import { advancePlan, applyRow, approvePlan, brief, goalAuditPrompt, goalBlocked
 import { abortExecutor, switchExecutorModel, closeRuntime, executorActivity, guardRuntime, executorEntry, executorEvidence, executorLog, openRuntime, sendToExecutor, setStepHandler, startExecutor, watchRun, type ExecutorActivity, type ExecutorRef, type ExecutorSettings, type StepCall } from "./executor.ts";
 import { flushDurableUsage, hasDurableRuntime, syncRuntimeModels, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
+import { processState } from "@minhtri2710/pi-durable-shared/process-state";
+import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { configureWorkerHost } from "@minhtri2710/pi-durable-shared/worker-host";
 import { parseJsonStringArguments } from "@minhtri2710/pi-durable-shared/tool-arguments";
 import { codemodeOf } from "@minhtri2710/pi-durable-shared/worker-codemode";
@@ -21,6 +23,7 @@ import { DELEGATION_ROUTING } from "@minhtri2710/pi-durable-shared/delegation-ro
 import { isTransientModelError, MODEL_THINKING_LEVELS, reportModelFallback, resolveLevel, TASK_LEVELS } from "@minhtri2710/pi-durable-shared/levels";
 import { gitDiff, openReviewPane, reviewNotesMessage } from "./pane.ts";
 
+const handoffs = processState("pi-orchestrator.handoffs", () => new Map<string, ReturnType<typeof setTimeout>>());
 const OWN_TOOLS = ["orchestrator_plan", "orchestrator_review", "orchestrator_message"];
 /** The tools that only make sense inside a plan; /orchestrator off takes them away again. */
 const PLAN_TOOLS = ["orchestrator_review", "orchestrator_message"];
@@ -860,6 +863,38 @@ export default function (pi: ExtensionAPI) {
       pi.sendUserMessage(task, { deliverAs: "followUp" });
     },
   });
-  pi.on("session_start", (_event, ctx) => { goal = undefined; reviewNotes = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined); stopActivity(); repaint = undefined; announced = undefined; fresh = false; startupError = undefined; watchCancel.cancel(); watchCancel = withCancel(BACKGROUND_CONTEXT); current = ctx; loadConfig(ctx); const gen = ++generation; initialized = false; initializing = undefined; runtime = undefined; starting = ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => { if (gen === generation) { startupError = error; reportError(ctx, error); } }); });
-  pi.on("session_shutdown", async (event, ctx) => { goal = undefined; reviewNotes = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined); generation++; reloadedSession = event.reason === "reload" ? ctx.sessionManager.getSessionId() : undefined; stopActivity(); repaint = undefined; watchCancel.cancel(); watching.clear(); if (plan?.executor) setStepHandler(plan.executor.conversationId, undefined); current = undefined; if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {}); if (event.reason !== "reload") { activeRuntimeCtx = undefined; await closeRuntime(ctx); runtime = undefined; initialized = false; initializing = undefined; } });
+  pi.on("session_start", (_event, ctx) => {
+    const sid = ctx.sessionManager.getSessionId();
+    clearTimeout(handoffs.get(sid));
+    handoffs.delete(sid);
+    goal = undefined; reviewNotes = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined);
+    stopActivity(); repaint = undefined; announced = undefined; fresh = false; startupError = undefined;
+    watchCancel.cancel(); watchCancel = withCancel(BACKGROUND_CONTEXT); current = ctx; loadConfig(ctx);
+    const gen = ++generation;
+    initialized = false; initializing = undefined; runtime = undefined;
+    starting = ensureInitialized(ctx, true).then(() => applyDefault(ctx, gen)).catch((error) => { if (gen === generation) { startupError = error; reportError(ctx, error); } });
+  });
+  pi.on("session_shutdown", async (event, ctx) => {
+    goal = undefined; reviewNotes = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined); generation++;
+    reloadedSession = event.reason === "reload" ? ctx.sessionManager.getSessionId() : undefined;
+    stopActivity(); repaint = undefined; watchCancel.cancel(); watching.clear();
+    if (plan?.executor) setStepHandler(plan.executor.conversationId, undefined);
+    current = undefined;
+    if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {});
+    if (reloadedSession) {
+      // The old ctx is invalid by the time we know the reload disabled this extension.
+      const sid = reloadedSession, dir = ctx.sessionManager.getSessionDir();
+      const owner = { sessionManager: { getSessionId: () => sid, getSessionDir: () => dir } } as ExtensionContext;
+      const timer = setTimeout(() => {
+        handoffs.delete(sid);
+        void closeRuntime(owner).catch((error) => console.error("pi-orchestrator: failed to close after reload", error));
+      }, RELOAD_GRACE_MS);
+      timer.unref?.();
+      handoffs.set(sid, timer);
+      return;
+    }
+    activeRuntimeCtx = undefined;
+    await closeRuntime(ctx);
+    runtime = undefined; initialized = false; initializing = undefined;
+  });
 }

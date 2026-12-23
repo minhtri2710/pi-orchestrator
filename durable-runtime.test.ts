@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { closeDurableRuntime, getDurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
+import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
+import { closeDurableRuntime, getDurableRuntime, isOpen } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1520,4 +1521,26 @@ test("executor admission survives a crash before the execution announcement fini
     await done("one");
     await h.review("finish");
   } finally { await h.run("off"); await h.close(); }
+});
+
+test("a reload lets the next instance adopt the executor but closes an abandoned runtime", async (t) => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    await h.plan();
+    await until(() => h.hung.started === 1);
+    const runtime = await getDurableRuntime(h.ctx, "pi-orchestrator");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await h.shutdown("reload");
+    await h.start();
+    await h.modeOn();
+    t.mock.timers.tick(RELOAD_GRACE_MS);
+    assert.ok(isOpen(h.ctx, "pi-orchestrator", runtime));
+    assert.equal(h.hung.aborted, 0);
+    await h.shutdown("reload");
+    t.mock.timers.tick(RELOAD_GRACE_MS);
+    t.mock.timers.reset();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(isOpen(h.ctx, "pi-orchestrator", runtime), false);
+    await until(() => h.hung.aborted === 1);
+  } finally { t.mock.timers.reset(); await h.close(); }
 });
