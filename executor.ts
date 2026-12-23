@@ -4,7 +4,20 @@ import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context"
 import { getAgentDir, type ExtensionContext, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { fallbackModel, readLevels, TASK_LEVELS, type ResolvedLevel } from "@minhtri2710/pi-durable-shared/levels";
-import { configure, ConversationBusy, defineExtension, defineSignal, defineTool, type CompactionSettings, type ConversationId, type EntryId, type Extension, type SubmissionId, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
+import {
+  configure,
+  ConversationBusy,
+  defineExtension,
+  defineSignal,
+  defineTool,
+  type CompactionSettings,
+  type ConversationId,
+  type EntryId,
+  type Extension,
+  type SubmissionId,
+  type ToolRegistration,
+  type Tx
+} from "@earendil-works/pi-durable";
 import { searchTools } from "@minhtri2710/pi-durable-shared/search-tools";
 import { workerMcp } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { closeWorkerHost, holdWorkers, releaseWorkers } from "@minhtri2710/pi-durable-shared/worker-host";
@@ -38,7 +51,12 @@ export function setStepHandler(conversationId: number, handler: StepHandler | un
 export const stepTool = defineTool({
   name: "orchestrator_step",
   executionMode: "sequential",
-  description: "Record progress on the plan you were given. complete_step marks the running step done, only after you verified it with real commands or checks, and starts the next one; replan reports that a replan condition triggered or an assumption broke, which hands the plan back to the planner; ask sends the planner a question (in evidence) when you need a decision or information you cannot get yourself, and you then end your turn: the answer arrives as a new message and the plan stays approved.",
+  description:
+    "Record progress on the plan you were given. complete_step marks the running step done, only after you verified" +
+      " it with real commands or checks, and starts the next one; replan reports that a replan condition triggered or" +
+      " an assumption broke, which hands the plan back to the planner; ask sends the planner a question (in evidence)" +
+      " when you need a decision or information you cannot get yourself, and you then end your turn: the answer arrives" +
+      " as a new message and the plan stays approved.",
   parameters: Type.Object({ action: StringEnum(["complete_step", "replan", "ask"] as const), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) }),
   structuredOutputSchema: Type.Object({ result: Type.String() }),
   async execute(args, api) {
@@ -94,7 +112,10 @@ export function executorInstructions(cwd: string) {
     "5. If you need a decision or information only the planner or the user has, call orchestrator_step(ask) with the question and end your turn; do not guess and do not keep working on the question. The answer arrives as a message.",
     "6. Weigh what the planner or the user sends you: it can change what you do next, and you may disagree with reasons.",
     "7. " + NO_WEAKENING + " A test that is wrong is a replan.",
-    "8. When a command fails, read its output and change the approach; never rerun it unchanged. When the same verification command fails twice on one step, stop trying variations: call orchestrator_step(replan) with the command, both outputs and what you tried. Do the same when an API or assumption the plan relies on turns out different.",
+    "8. When a command fails, read its output and change the approach; never rerun it unchanged. When the same" +
+      " verification command fails twice on one step, stop trying variations: call orchestrator_step(replan) with the" +
+      " command, both outputs and what you tried. Do the same when an API or assumption the plan relies on turns out" +
+      " different.",
     "9. Cite files in evidence as repo-relative paths with 1-based line numbers (src/a.ts:42), and name the exact commands you ran with their exit status.",
   ].filter(Boolean).join("\n");
 }
@@ -105,7 +126,16 @@ const answerText = (model: readonly { content: unknown }[] | undefined) => (mode
 
 /** Creates the executor's conversation and gives it the plan as its first input. */
 export async function startExecutor(runtime: DurableRuntime, cwd: string, settings: ExecutorSettings, content: string, requestId: string, onStep: StepHandler, record: (tx: Tx, ref: ExecutorRef) => Promise<void>): Promise<ExecutorRef> {
-  const agent = await workerAgentOptions(runtime, { model: settings.model, thinkingLevel: settings.thinking, cwd, agentDir: getAgentDir(), compaction: settings.compaction, codemode: settings.codemode, instructions: executorInstructions(cwd), ...(settings.tools ? { tools: settings.tools, extraTools: [stepTool] } : {}) });
+  const agent = await workerAgentOptions(runtime, {
+    model: settings.model,
+    thinkingLevel: settings.thinking,
+    cwd,
+    agentDir: getAgentDir(),
+    compaction: settings.compaction,
+    codemode: settings.codemode,
+    instructions: executorInstructions(cwd),
+    ...(settings.tools ? { tools: settings.tools, extraTools: [stepTool] } : {})
+  });
   const conversation = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent } as never, BACKGROUND_CONTEXT);
   const conversationId = conversation.id as number;
   setStepHandler(conversationId, onStep);
@@ -156,7 +186,13 @@ export async function watchRun(runtime: DurableRuntime, ref: ExecutorRef, submis
       const entry = (await conversation?.entries({ minEntryId: settled.answer as EntryId, maxEntryId: settled.answer as EntryId }, 1, undefined, BACKGROUND_CONTEXT))?.items[0];
       return { status: "done", text: answerText(entry?.model) };
     }
-    if (settled.status === "unanswered") return { status: settled.reason === "aborted" ? "aborted" : "failed", text: String(settled.reason) + (settled.detail !== undefined ? ": " + JSON.stringify(settled.detail) : ""), reason: settled.reason, ...(settled.detail !== undefined ? { detail: settled.detail } : {}) };
+    if (settled.status === "unanswered")
+      return {
+        status: settled.reason === "aborted" ? "aborted" : "failed",
+        text: String(settled.reason) + (settled.detail !== undefined ? ": " + JSON.stringify(settled.detail) : ""),
+        reason: settled.reason,
+        ...(settled.detail !== undefined ? { detail: settled.detail } : {})
+      };
     return { status: "failed", text: "The executor ended without an answer" };
   } catch (error) {
     if (stopContext.abortSignal?.aborted) return undefined;

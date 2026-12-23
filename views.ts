@@ -5,7 +5,11 @@ import { ModelPicker } from "@minhtri2710/pi-durable-shared/model-picker";
 import { MODEL_ROWS, planLine, rowValue, THINKING_VALUES, type Config, type ModelRow, type Plan, type Step } from "./orchestrator-utils.ts";
 
 /** One step as the model reads it: its id, which orchestrator_step takes in place of the number, then its task, files, checks and replan conditions. */
-function stepText(step: Step, i: number, full = false) { if (step.status === "done" && !full) return `${i + 1}. [done] ${step.id}`; return `${i + 1}. [${step.status}] ${step.id}: ${step.task}${step.files?.length ? ` (files: ${step.files.join(", ")})` : ""}${step.verify?.length ? ` Verify: ${step.verify.join("; ")}` : ""}${step.replanIf?.length ? ` Replan if: ${step.replanIf.join("; ")}` : ""}`; }
+function stepText(step: Step, i: number, full = false) {
+  if (step.status === "done" && !full) return `${i + 1}. [done] ${step.id}`;
+  return `${i + 1}. [${step.status}] ${step.id}: ${step.task}${step.files?.length ? ` (files: ${step.files.join(", ")})` : ""}${
+    step.verify?.length ? ` Verify: ${step.verify.join("; ")}` : ""}${step.replanIf?.length ? ` Replan if: ${step.replanIf.join("; ")}` : ""}`;
+}
 /** A done step is one line unless `full`: the final review checks every step's verify criteria, so it keeps them. */
 export function planText(value: Plan, full = false) { return [`Plan ${value.id}: ${value.goal}`, ...value.steps.map((step, i) => stepText(step, i, full))].join("\n"); }
 /** Where the plan stands and the step it runs, for a result whose plan the model already holds from the message that started it. */
@@ -22,7 +26,12 @@ const toneOf = (action?: string) => {
 
 /** A tool result that shows one line from its details (a snapshot of the plan) and opens to the whole plan and the text the model reads; an error, a partial or a result without a plan shows that text as is. */
 export function planResult(label: string, line: (value: Plan, args: { action?: string; stepId?: string }) => string) {
-  return (result: { content: { type: string; text?: string }[]; details?: unknown }, options: { expanded: boolean; isPartial: boolean }, theme: { fg(color: ThemeColor, text: string): string; bold(text: string): string }, context: { isError: boolean; args: unknown; keyHint(id: string, description: string): string; lastComponent?: Component }) => {
+  return (
+    result: { content: { type: string; text?: string }[]; details?: unknown },
+    options: { expanded: boolean; isPartial: boolean },
+    theme: { fg(color: ThemeColor, text: string): string; bold(text: string): string },
+    context: { isError: boolean; args: unknown; keyHint(id: string, description: string): string; lastComponent?: Component }
+  ) => {
     const text = plain(result.content.map((part) => part.type === "text" ? part.text ?? "" : "").join("\n"));
     const value = result.details as Plan | undefined;
     const out = context.lastComponent instanceof Text ? context.lastComponent : new Text("", 0, 0);

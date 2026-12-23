@@ -7,7 +7,25 @@ const stringEnum = <T extends readonly string[]>(values: T, options?: { descript
 export const StepSchema = Type.Object({ action: stringEnum(["complete_step", "replan"] as const), stepId: Type.Optional(Type.String()), evidence: Type.String({ minLength: 1, maxLength: 4000 }) });
 export const PlanSchema = Type.Object({
   goal: Type.String({ minLength: 1, maxLength: 4000, description: "The user's original problem; the review checks the result against it" }),
-  steps: Type.Array(Type.Object({ id: Type.String({ minLength: 1, maxLength: 48 }), task: Type.String({ minLength: 1, maxLength: 8000, description: "The problem this step solves and its observable outcome; a suggested fix is a proposal the executor weighs" }), files: Type.Optional(Type.Array(Type.String(), { maxItems: 100, description: "Starting area: the paths expected to change or worth reading first; not a lock" })), verify: Type.Optional(Type.Array(Type.String(), { maxItems: 20, description: "Commands or checks that prove the observable outcome" })), replanIf: Type.Optional(Type.Array(Type.String(), { maxItems: 20, description: "Findings that break the plan's premise and call for a replan" })) }), { minItems: 1, maxItems: 30 }),
+  steps: Type.Array(
+    Type.Object({
+      id: Type.String({ minLength: 1, maxLength: 48 }),
+      task: Type.String({
+        minLength: 1,
+        maxLength: 8000,
+        description: "The problem this step solves and its observable outcome; a suggested fix is a proposal the executor weighs"
+      }),
+      files: Type.Optional(
+        Type.Array(Type.String(), {
+          maxItems: 100,
+          description: "Starting area: the paths expected to change or worth reading first; not a lock"
+        })),
+      verify: Type.Optional(
+        Type.Array(Type.String(), { maxItems: 20, description: "Commands or checks that prove the observable outcome" })),
+      replanIf: Type.Optional(
+        Type.Array(Type.String(), { maxItems: 20, description: "Findings that break the plan's premise and call for a replan" }))
+    }),
+    { minItems: 1, maxItems: 30 }),
   level: Type.Optional(stringEnum(TASK_LEVELS, { description: "The plan's difficulty: the executor runs on the least busy available model of this configured level; unset or none available: the configured executor" })),
   executor: Type.Optional(Type.Object({
     tools: Type.Optional(Type.Array(Type.String({ description: WORKER_TOOLS_DESCRIPTION }), { description: "The tools the executor has, besides orchestrator_step and code mode; omitted: every tool it has by default" })),
