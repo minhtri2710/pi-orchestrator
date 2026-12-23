@@ -529,7 +529,9 @@ export default function (pi: ExtensionAPI) {
         state.plan = { ...value, executor: { ...admitted, model: label } };
       });
     } catch (error) { if (plan === value) { advancePlan(value, "replan"); executionApproved = false; reconcileMode(); await settle(ctx); } throw error; }
-    if (gen !== generation || plan !== value || !enabled || !executionApproved) { void abortExecutor(host, ref).catch(() => {}); return; }
+    // A session that ended or reloaded meanwhile has the plan and its executor stored: the instance that opens it next owns both.
+    if (gen !== generation) return;
+    if (plan !== value || !enabled || !executionApproved) { void abortExecutor(host, ref).catch(() => {}); return; }
     value.executor = { ...ref, model: label };
     announced = "execute";
     // Admission already stored the approved plan. Announce it before watching a fast failure.

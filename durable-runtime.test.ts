@@ -1570,3 +1570,29 @@ test("an instance that starts while an abandoned runtime closes waits for it and
     assert.ok(isOpen(ctx, "pi-orchestrator", await getDurableRuntime(ctx, "pi-orchestrator")));
   } finally { t.mock.timers.reset(); release(); await h.run("off", ctx); await h.shutdown("quit", ctx); await h.close(); }
 });
+
+test("a reload as the executor is admitted leaves it to the instance that adopted it", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    await h.run("on");
+    const runtime = await getDurableRuntime(h.ctx, "pi-orchestrator"), create = runtime.harness.createConversation.bind(runtime.harness);
+    (runtime.harness as any).createConversation = async (...args: Parameters<typeof create>) => {
+      const conversation = await create(...args), commit = conversation.commit.bind(conversation);
+      (conversation as any).commit = async (...change: Parameters<typeof commit>) => {
+        const admitted = await commit(...change);
+        await h.shutdown("reload");
+        await h.start();
+        await h.modeOn();
+        return admitted;
+      };
+      return conversation;
+    };
+    await h.plan();
+    await until(() => h.hung.started === 1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(h.hung.aborted, 0, "the adopted executor goes on");
+    await h.run("status");
+    assert.match(h.state.notes.at(-1)!, /EXECUTE · approved · executor b\/run running/);
+    await done("one");
+  } finally { await h.run("off"); await h.close(); }
+});
