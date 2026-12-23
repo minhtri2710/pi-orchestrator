@@ -4,7 +4,7 @@ import { lstatSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { GOAL_BLOCKED, GOAL_COMPLETE, GOAL_MAX_ROUNDS, goalAuditPrompt, goalBlocked, goalMarked, goalRules, grillMePrompt, lastAssistantText, advancePlan, blockedTool, phaseNote, phaseOf, runsDirect, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, planSituation, readConfig, recordedLine, reviewLine, rowValue, resumePlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
+import { GOAL_BLOCKED, GOAL_COMPLETE, GOAL_MAX_ROUNDS, goalAuditPrompt, goalBlocked, goalMarked, goalRules, grillMePrompt, lastAssistantText, advancePlan, blockedTool, MODE_GUIDANCE, phaseNote, phaseOf, runsDirect, applyRow, approvePlan, brief, checklist, clause, statusMarkdown, parseRole, planLine, planSituation, readConfig, recordedLine, reviewLine, rowValue, resumePlan, validatePlanSteps, writeConfig, type Config } from "./orchestrator-utils.ts";
 
 function fixture(): import("./orchestrator-utils.ts").Plan {
   return { id: "p1", goal: "change", approved: true, phase: "execute" as const, createdAt: "now", steps: [
@@ -179,6 +179,24 @@ test("blockedTool keeps PLAN read-only, blocks the planner while an executor run
   for (const name of ["edit", "write"]) assert.match(blockedTool("plan", name)!, /PLAN phase[\s\S]*orchestrator_plan/);
   for (const name of ["edit", "write"]) assert.equal(blockedTool("direct", name), undefined);
   for (const kind of ["plan", "execute", "direct", "review"] as const) for (const name of ["read", "bash"]) assert.equal(blockedTool(kind, name), undefined);
+});
+
+test("blockedTool lets no workers start while an executor runs or its plan is in review", () => {
+  const starts = [["teamwork_workflow", {}], ["teamwork_send", {}], ["teamwork_project", {}], ["run_workflow", {}], ["swarm", { action: "add" }]] as const;
+  for (const [name, input] of starts) {
+    for (const kind of ["execute", "review"] as const) assert.match(blockedTool(kind, name, input)!, /cannot start workers/, `${name} in ${kind}`);
+    for (const kind of ["plan", "direct"] as const) assert.equal(blockedTool(kind, name, input), undefined, `${name} in ${kind}`);
+  }
+  for (const action of ["stop", "post", "read", "wait"]) assert.equal(blockedTool("execute", "swarm", { action }), undefined, `swarm ${action}`);
+  for (const name of ["swarm_read", "teamwork_status", "workflow_read"]) assert.equal(blockedTool("execute", name), undefined);
+});
+
+test("the mode sends work to several workers only when the user asks, and keeps plans off their files", () => {
+  assert.match(MODE_GUIDANCE, /user asks for several agents or workers[\s\S]*without a plan around it/);
+  assert.match(MODE_GUIDANCE, /a change the user did not ask several workers for is a plan/);
+  assert.match(MODE_GUIDANCE, /While workers you started still run, give the files they work on to no one else: no plan and no other worker/);
+  assert.match(phaseNote("plan"), /check whether workers you started still run[\s\S]*neither a plan nor a worker/);
+  assert.match(phaseNote("plan"), /call teamwork_workflow, run_workflow or swarm directly when installed[\s\S]*When none of these tools is installed, record the work with orchestrator_plan/);
 });
 
 test("phaseNote frames plan steps as problems, asks for a matching level, and orders the review by stakes", () => {

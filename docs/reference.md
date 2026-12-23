@@ -89,9 +89,11 @@ A plan is direct when no executor is set, or when the executor has the same mode
 
 ## Work for several workers
 
-With [pi-teamwork](https://github.com/minhtri2710/pi-teamwork), [pi-workflow](https://github.com/minhtri2710/pi-workflow) or [pi-swarm](https://github.com/minhtri2710/pi-swarm) installed, Pi hands them the work that suits them, or that you ask for by name, without writing a plan first. That work does not wait for your approval, even with `/orchestrator auto off`: ask for a plan if you want to approve it first.
+With [pi-teamwork](https://github.com/minhtri2710/pi-teamwork), [pi-workflow](https://github.com/minhtri2710/pi-workflow) or [pi-swarm](https://github.com/minhtri2710/pi-swarm) installed, Pi hands work to them when you ask for several workers, for parallel work, or for one of them by name. It does not write a plan first. That work does not wait for your approval, even with `/orchestrator auto off`: ask for a plan if you want to approve it first.
 
-While a plan runs or is in review, Pi is told not to start workers that change files, because they would work in the same folder. Nothing blocks it if it does.
+While an executor works, or its work is in review, Pi cannot start workers, because they would work in the same folder. This includes workers that only read. They start once the plan is closed. Pi can still read the swarm board, post to it and stop workers.
+
+The other way round is only a request: while workers run, Pi is asked not to give the files they work on to a plan or to another worker.
 
 ## Reviewing a plan
 
@@ -161,12 +163,12 @@ Goal mode works with or without plan mode.
 
 ## What is blocked, and what is not
 
-| When | Edit and write tools in your session |
-| --- | --- |
-| Plan mode, no plan running | Blocked |
-| An executor works, or its work is in review | Blocked |
-| A direct plan runs | Allowed |
-| Plan mode off | Allowed |
+| When | Edit and write tools in your session | Starting workers |
+| --- | --- | --- |
+| Plan mode, no plan running | Blocked | Allowed |
+| An executor works, or its work is in review | Blocked | Blocked |
+| A direct plan runs | Allowed | Allowed |
+| Plan mode off | Allowed | Allowed |
 
 Shell commands are never blocked here, so a model could still change a file through one. Plan mode asks it not to. It is a way of working, not a safety fence.
 

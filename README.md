@@ -62,7 +62,7 @@ When the last step is done, plan mode turns itself off.
 - **Without an executor, one model does everything.** Your session then carries out its own plan, with no separate review. Choose an executor in `/orchestrator models`.
 - **Plan mode is not a lock.** Pi cannot use its edit and write tools before a plan runs, but shell commands still work. Install [pi-guards](https://github.com/minhtri2710/pi-guards) to be asked before risky ones.
 - **An executor does not see your conversation.** It gets the plan. Tell Pi what matters, and Pi can pass it on while the executor works.
-- **Work for a team skips the plan.** With [pi-teamwork](https://github.com/minhtri2710/pi-teamwork), [pi-workflow](https://github.com/minhtri2710/pi-workflow) or [pi-swarm](https://github.com/minhtri2710/pi-swarm) installed, Pi can hand them a job for several workers without asking you to approve a plan.
+- **Work for a team skips the plan.** With [pi-teamwork](https://github.com/minhtri2710/pi-teamwork), [pi-workflow](https://github.com/minhtri2710/pi-workflow) or [pi-swarm](https://github.com/minhtri2710/pi-swarm) installed, Pi hands them a job when you ask for several workers, without asking you to approve a plan.
 - **It works in your folder.** There is no separate copy, so commit or save your own changes first.
 - **An executor costs extra tokens.** It reads the project in its own conversation.
 

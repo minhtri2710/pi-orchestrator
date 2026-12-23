@@ -644,6 +644,21 @@ test("/orchestrator status in the TUI adds a markdown entry for the plan; the ot
   } finally { await h.run("off"); await h.close(); }
 });
 
+test("while an executor runs, the session starts no swarm workers but still posts to them", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const swarm = (action: string) => h.handlers.tool_call({ toolName: "swarm", input: { action } }, h.ctx);
+  try {
+    await h.run("on");
+    assert.equal(await swarm("add"), undefined, "PLAN may start workers");
+    await h.plan();
+    await until(() => h.hung.started === 1);
+    assert.match((await swarm("add"))?.reason ?? "", /cannot start workers in the EXECUTE phase/);
+    assert.equal(await swarm("post"), undefined);
+    await h.run("off");
+    assert.equal(await swarm("add"), undefined, "plan mode off blocks nothing");
+  } finally { await h.run("off"); await h.close(); }
+});
+
 test("/orchestrator status lists the session's recent durable traces, and a telemetry file it cannot read does not fail it", async () => {
   const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
