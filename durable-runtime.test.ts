@@ -1918,3 +1918,73 @@ test("a replacement instance that quits while a reload's shutdown is still flush
     assert.equal(handoffs.has(ctx.sessionManager.getSessionId()), false);
   } finally { release(); await next.close(); await h.close(); }
 });
+
+for (const [name, call, steps, sent] of [
+  ["a step before the last", { action: "complete_step", stepId: "one", evidence: "ran it" }, ["one", "two"], /^Step one done/],
+  ["the last step", { action: "complete_step", stepId: "one", evidence: "ran it" }, ["one"], /^\[plan review\] Every step is done/],
+  ["a question", { action: "ask", evidence: "which port?" }, ["one"], /^\[executor question\]/],
+  ["a replan", { action: "replan", evidence: "wrong premise" }, ["one"], /^\[plan replan\]/],
+] as const) test("a reload that starts while " + name + " is being applied waits for it: saved, sent once, no error", async (t) => {
+  const results = stepResults(t);
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const next = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const ctx = h.make("in-flight " + name, AGENT_DIR);
+  let letSave!: () => void, release!: () => void, asked = false, held = false;
+  const saving = new Promise<void>((resolve) => { letSave = resolve; }), gate = new Promise<void>((resolve) => { release = resolve; });
+  const count = () => [...h.state.sent, ...next.state.sent].filter((message) => sent.test(message.content)).length;
+  try {
+    h.faux.setResponses([async () => { asked = true; await gate; return fauxAssistantMessage(fauxToolCall("orchestrator_step", call), { stopReason: "toolUse" }); }, h.hang, h.hang] as never);
+    await h.start(ctx);
+    await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: steps.map((id) => ({ id, task: "do" })) }, undefined, undefined, ctx);
+    await until(() => asked);
+    const { harness } = await getDurableRuntime(ctx, "pi-orchestrator"), commit = harness.commit.bind(harness);
+    harness.commit = (async (...args: Parameters<typeof commit>) => { if (!held) { held = true; await saving; } return commit(...args); }) as typeof commit;
+    release();
+    await until(() => held);
+    let down = false;
+    const reloading = h.shutdown("reload", ctx).then(() => { down = true; });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(down, false, "the old instance is not left before the step is applied");
+    letSave();
+    await reloading;
+    assert.equal(count(), 1);
+    await until(() => results.length > 0);
+    assert.ok(results[0].structuredOutput, "the executor gets the step's result");
+    const after = next.make("in-flight " + name, AGENT_DIR);
+    await next.start(after);
+    await next.modeOn(after);
+    await next.run("status", after);
+    assert.equal(count(), 1, "the next instance does not send it again");
+    const shown = next.state.notes.at(-1)!;
+    if (call.action === "replan") assert.match(shown, /no plan yet[\s\S]*wrong premise/);
+    else if (call.action === "ask") assert.match(shown, /EXECUTE · approved/);
+    else assert.match(shown, steps.length === 1 ? /REVIEW · in review/ : /1\/2 done[\s\S]*two: do/);
+  } finally {
+    letSave(); release();
+    const last = next.make("in-flight " + name, AGENT_DIR);
+    await next.run("off", last); await next.shutdown("quit", last); await next.close(); await h.close();
+  }
+});
+
+test("a step whose save never settles does not hang a reload", async (t) => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  let held = false, letSave!: () => void;
+  const saving = new Promise<void>((resolve) => { letSave = resolve; });
+  try {
+    const { release, asked } = gatedStep(h);
+    await twoSteps(h, h.ctx);
+    await until(() => asked.count === 1);
+    const { harness } = await getDurableRuntime(h.ctx, "pi-orchestrator"), commit = harness.commit.bind(harness);
+    harness.commit = (async (...args: Parameters<typeof commit>) => { if (!held) { held = true; await saving; } return commit(...args); }) as typeof commit;
+    release();
+    await until(() => held);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let down = false;
+    const reloading = h.shutdown("reload").then(() => { down = true; });
+    t.mock.timers.tick(10_000);
+    for (let i = 0; i < 50 && !down; i++) await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.reset();
+    assert.equal(down, true);
+    await reloading;
+  } finally { t.mock.timers.reset(); letSave(); await h.start(); await h.run("off"); await h.close(); }
+});

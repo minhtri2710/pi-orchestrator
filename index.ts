@@ -92,6 +92,8 @@ const OrchestratorState = defineDoc<Persisted>({
   checkpointWhen: (_value, _ops, info) => info.deltasSinceBase > 32
 });
 const REPLAN_REASON_MAX = 500;
+/** How long a shutdown waits for a step being applied and for the usage flush, so a store that hangs cannot hang /reload. */
+const SHUTDOWN_SAVE_MS = 10_000;
 const configFile = () => join(getAgentDir(), CONFIG_FILE);
 function noteReplan(reason: string): ReplanNote {
   const clean = plain(reason).replace(/\s+/g, " ").trim();
@@ -262,8 +264,17 @@ export default function (pi: ExtensionAPI) {
     return { label: spec, settings: { model, thinking: role?.thinking ?? pi.getThinkingLevel(), compaction: session.compaction as CompactionSettings | undefined, codemode: codemodeOf(session as never) } };
   }
 
+  /** The step calls being applied now: a shutdown waits for them, while this instance's ctx and pi still work. */
+  const applying = new Set<Promise<string>>();
+  function onStep(call: StepCall): Promise<string> {
+    const step = applyStep(call);
+    applying.add(step);
+    void step.finally(() => applying.delete(step)).catch(() => {});
+    return step;
+  }
+
   /** What the executor's orchestrator_step tool does in this session: a step done moves the plan on, the last one or a replan hands it to the planner. */
-  async function onStep(call: StepCall): Promise<string> {
+  async function applyStep(call: StepCall): Promise<string> {
     const ctx = current, owner = plan;
     if (!ctx || !owner || !enabled || !executionApproved) throw new Error("No plan is executing");
     if (call.action === "replan") {
@@ -954,8 +965,17 @@ export default function (pi: ExtensionAPI) {
       timer.unref?.();
       handoffs.set(sid, timer);
     }
-    // Flushed after the timer is armed, so a shutdown that finishes during the flush cancels it.
-    if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {});
+    // Awaited after the timer is armed, so a shutdown that finishes meanwhile cancels it. Pi invalidates this instance and
+    // loads the next only after this returns: a step being applied saves its state and sends its message first.
+    const host = runtime;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.allSettled(applying).then(() => host && flushDurableUsage(host, pi, "executor").catch(() => {})),
+      new Promise<void>((resolve) => { timeout = setTimeout(resolve, SHUTDOWN_SAVE_MS); })
+    ]);
+    clearTimeout(timeout);
+    // A step that was being applied shows its progress again.
+    resetActivity();
     if (event.reason === "reload") return;
     // The slot an earlier /reload of this instance left null has nobody to wait for now.
     const slot = plan?.executor?.conversationId;
