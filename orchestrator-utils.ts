@@ -105,7 +105,7 @@ export const MODE_GUIDANCE = [
     " what the phase allows."
 ].join("\n");
 /** The calls that set workers to work. The rest of swarm stays open: reading the board, posting to workers and stopping them. */
-const startsWorkers = (toolName: string, input: Record<string, unknown>) => ["teamwork_workflow", "teamwork_send", "teamwork_project", "run_workflow"].includes(toolName) || (toolName === "swarm" && input.action === "add");
+const startsWorkers = (toolName: string, input: Record<string, unknown>) => ["teamwork_workflow", "teamwork_send", "teamwork_project", "teamwork_project_resume", "run_workflow"].includes(toolName) || (toolName === "swarm" && (input.action === "add" || input.action === "plan"));
 /** Why a tool call is refused in a phase, or undefined when it may run. The tool list never changes (cached prompt prefix), so the refusal happens at call time.
  * shortcut: bash writes are not blocked (no shell parser here); upgrade if planners are seen writing through bash. */
 export function blockedTool(kind: PhaseKind, toolName: string, input: Record<string, unknown> = {}): string | undefined {

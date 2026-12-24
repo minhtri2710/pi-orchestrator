@@ -182,7 +182,7 @@ test("blockedTool keeps PLAN read-only, blocks the planner while an executor run
 });
 
 test("blockedTool lets no workers start while an executor runs or its plan is in review", () => {
-  const starts = [["teamwork_workflow", {}], ["teamwork_send", {}], ["teamwork_project", {}], ["run_workflow", {}], ["swarm", { action: "add" }]] as const;
+  const starts = [["teamwork_workflow", {}], ["teamwork_send", {}], ["teamwork_project", {}], ["teamwork_project_resume", {}], ["run_workflow", {}], ["swarm", { action: "add" }], ["swarm", { action: "plan" }]] as const;
   for (const [name, input] of starts) {
     for (const kind of ["execute", "review"] as const) assert.match(blockedTool(kind, name, input)!, /cannot start workers/, `${name} in ${kind}`);
     for (const kind of ["plan", "direct"] as const) assert.equal(blockedTool(kind, name, input), undefined, `${name} in ${kind}`);
