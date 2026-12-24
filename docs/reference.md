@@ -89,7 +89,9 @@ A plan is direct when no executor is set, or when the executor has the same mode
 
 ## Work for several workers
 
-With [pi-teamwork](https://github.com/minhtri2710/pi-teamwork), [pi-workflow](https://github.com/minhtri2710/pi-workflow) or [pi-swarm](https://github.com/minhtri2710/pi-swarm) installed, Pi hands work to them when you ask for several workers, for parallel work, or for one of them by name. It does not write a plan first. That work does not wait for your approval, even with `/orchestrator auto off`: ask for a plan if you want to approve it first.
+With [pi-teamwork](https://github.com/minhtri2710/pi-teamwork), [pi-workflow](https://github.com/minhtri2710/pi-workflow) or [pi-swarm](https://github.com/minhtri2710/pi-swarm) installed, Pi hands work to them when you ask for several workers, for parallel work, or for one of them by name. It may also choose them for work that splits into several independent tasks, and it gives further work to swarm workers the session already has. One change with ordered steps stays a plan.
+
+It does not write a plan first. Work you asked for does not wait for your approval, even with `/orchestrator auto off`. With `auto off`, Pi is asked to get your yes before it starts workers you did not ask for; nothing enforces that.
 
 While an executor works, or its work is in review, Pi cannot start workers, because they would work in the same folder. This includes workers that only read, resuming a teamwork project and proposing a swarm plan. They start once the plan is closed. Pi can still read the swarm board, post to it and stop workers.
 

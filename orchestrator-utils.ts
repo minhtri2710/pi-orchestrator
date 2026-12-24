@@ -92,10 +92,12 @@ export const MODE_GUIDANCE = [
   "Orchestrator mode runs your changes as plans, in phases: PLAN, EXECUTE and REVIEW.",
   "- A message that starts with [orchestrator phase] names the current phase and what it asks of you; follow the latest one.",
   "- A change that you or one executor makes, even a small one, goes through orchestrator_plan; questions and explanations need no plan.",
-  "- Work for which the user asks for several agents or workers, or for parallel work, or names teamwork_workflow," +
-    " run_workflow or swarm, goes to that tool directly when it is installed, without a plan around it: its workers" +
-    " make the changes. Independent parts alone are no such request: a change the user did not ask several workers" +
-    " for is a plan, whatever its size.",
+  "- Work goes to teamwork_workflow, run_workflow or swarm, when installed, directly and without a plan around it, when" +
+    " the user asks for several agents, workers or parallel work or names one of them, or when it splits into several" +
+    " independent tasks and you choose so: its workers make the changes. One change with ordered steps stays a plan." +
+    " With none installed, record the work as a plan and tell the user that one executor does it.",
+  "- When this session already has swarm workers, give them further work of their kind, by a board post or an added" +
+    " worker; a small change may still be a plan.",
   "- While workers you started still run, give the files they work on to no one else: no plan and no other worker" +
     " for them. Tell the user the change waits, and make it when they have finished and their work is merged; a swarm" +
     " worker can take it now through a board post.",
@@ -104,6 +106,10 @@ export const MODE_GUIDANCE = [
     " is blocked while a separate executor runs the plan or its work is in review. bash is not blocked, so keep to" +
     " what the phase allows."
 ].join("\n");
+/** Added to the section while auto-approval is off: workers the planner chooses would run work nobody approved. */
+export const APPROVAL_GUIDANCE = "- Auto-approval is off, and workers skip the plan's approval: before starting any the user did not ask for, get the user's yes, with swarm action plan or a question.";
+/** What is left after a discarded plan has no required route. */
+export const AFTER_REPLAN = "Work that is still needed may go to a new plan or to workers; otherwise stop.";
 /** The calls that set workers to work. The rest of swarm stays open: reading the board, posting to workers and stopping them. */
 const startsWorkers = (toolName: string, input: Record<string, unknown>) => ["teamwork_workflow", "teamwork_send", "teamwork_project", "teamwork_project_resume", "run_workflow"].includes(toolName) || (toolName === "swarm" && (input.action === "add" || input.action === "plan"));
 /** Why a tool call is refused in a phase, or undefined when it may run. The tool list never changes (cached prompt prefix), so the refusal happens at call time.
@@ -144,15 +150,8 @@ export function phaseNote(kind: PhaseKind): string {
     " call orchestrator_review(resume) with a note: the executor keeps its context, which a new plan or a replan" +
     " throws away.", "- Otherwise record corrective steps with orchestrator_plan, or call orchestrator_review(replan)."].join("\n");
   return head + ["You are in Orchestrator PLAN phase. Files are read-only: edit and write are blocked until a plan runs.",
-    "- A question or a code explanation: answer directly, without orchestrator_plan.", "- Before any change, check whether workers you started still run and work on the same files. If so, start" +
-    " nothing for those files now, neither a plan nor a worker: tell the user the change waits, and make it once they" +
-    " have finished and their work is merged.", "- Then decide who does the work. When the user asks for several agents or workers, or for parallel work" +
-    " (independent tasks in parallel, a fan-out or pipeline of agents, builders and a verifier that talk over several" +
-    " rounds), or names a delegation tool, call teamwork_workflow, run_workflow or swarm directly when installed," +
-    " also when the work changes files: a plan has one executor and cannot run them. When none of these tools is" +
-    " installed, record the work with orchestrator_plan and tell the user that one executor does it.", "- Any other change, even a small one, or a large one with independent parts that the user did not ask several" +
-    " workers for: inspect first with read-only tools, then record it with orchestrator_plan (a short plan for a" +
-    " small change) with files, verify and replanIf.",
+    "- A question or a code explanation: answer directly, without orchestrator_plan.", "- Decide who does a change as the orchestrator section says. For one that is a plan, inspect first with read-only" +
+    " tools, then record it with orchestrator_plan (a short plan for a small change) with files, verify and replanIf.",
     "- Choose level (easy, medium or hard) to match the plan's difficulty: with levels configured the executor runs" +
       " on that level's least busy available model, and with no level, or none configured, on the configured executor.", "- Frame each step as a problem, not a recipe: task states the problem and the observable outcome, verify the" +
       " check that proves it, files the starting area (where to look first, not a lock), replanIf what would break the" +
@@ -173,7 +172,7 @@ export function planLine(value: Plan): string {
  * orchestrator_message carries, so a call made on a stale message learns the real state instead of guessing.
  */
 export function planSituation(value: Plan | undefined, executing: boolean): string {
-  if (!value) return "There is no active plan: it was discarded, or plan mode is off. Record a new plan with orchestrator_plan if a change is still needed; otherwise answer the user.";
+  if (!value) return `There is no active plan: it was discarded, or plan mode is off. ${AFTER_REPLAN}`;
   const at = `Plan ${value.id} (${planLine(value)})`;
   const running = value.steps.find((step) => step.status === "running")?.id;
   if (value.phase === "complete") return `${at} is finished. A [plan review] or [executor question] message about it is stale: there is nothing to do for it; answer the user.`;

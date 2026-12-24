@@ -792,7 +792,7 @@ test("auto-approval starts the executor at once while the session stays on the p
     await h.run("log");
     assert.match(h.state.notes.at(-1)!, /Execute the approved plan now/);
     const discarded = await h.review("replan");
-    assert.match(discarded.content[0].text, /^Plan plan-\S+ discarded; the executor stopped\. Evidence: e\nRecord the revised plan with orchestrator_plan/);
+    assert.match(discarded.content[0].text, /^Plan plan-\S+ discarded; the executor stopped\. Evidence: e\nWork that is still needed may go to a new plan or to workers; otherwise stop\.$/);
     assert.equal(await h.blocked(), true, "plan mode stays on");
     await until(() => h.hung.aborted === 1);
     assert.equal(h.state.widget, undefined, "the checklist of the discarded plan is gone");
@@ -802,7 +802,9 @@ test("auto-approval starts the executor at once while the session stays on the p
     assert.match((await beforeRequest(h)).note!, /PLAN phase/);
     await h.plan();
     assert.equal(await h.blocked(), false);
+    assert.doesNotMatch((await beforeRequest(h)).section!, /Auto-approval is off/);
     await h.run("auto off");
+    assert.match((await beforeRequest(h)).section!, /Auto-approval is off[\s\S]*before starting any the user did not ask for, get the user's yes/);
     assert.match((await h.review("replan")).content[0].text, /A new plan needs \/orchestrator approve\./);
     await h.plan();
     assert.equal(await h.blocked(), true, "with auto off a plan waits for /orchestrator approve");

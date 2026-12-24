@@ -191,12 +191,12 @@ test("blockedTool lets no workers start while an executor runs or its plan is in
   for (const name of ["swarm_read", "teamwork_status", "workflow_read"]) assert.equal(blockedTool("execute", name), undefined);
 });
 
-test("the mode sends work to several workers only when the user asks, and keeps plans off their files", () => {
-  assert.match(MODE_GUIDANCE, /user asks for several agents or workers[\s\S]*without a plan around it/);
-  assert.match(MODE_GUIDANCE, /a change the user did not ask several workers for is a plan/);
+test("the mode lets the planner choose workers for independent work, keeps ordered steps as a plan and plans off their files", () => {
+  assert.match(MODE_GUIDANCE, /user asks for several agents, workers or parallel work[\s\S]*splits into several independent tasks and you choose so/);
+  assert.match(MODE_GUIDANCE, /One change with ordered steps stays a plan/);
+  assert.match(MODE_GUIDANCE, /already has swarm workers, give them further work of their kind, by a board post or an added worker; a small change may still be a plan/);
   assert.match(MODE_GUIDANCE, /While workers you started still run, give the files they work on to no one else: no plan and no other worker/);
-  assert.match(phaseNote("plan"), /check whether workers you started still run[\s\S]*neither a plan nor a worker/);
-  assert.match(phaseNote("plan"), /call teamwork_workflow, run_workflow or swarm directly when installed[\s\S]*When none of these tools is installed, record the work with orchestrator_plan/);
+  assert.match(phaseNote("plan"), /Decide who does a change as the orchestrator section says/);
 });
 
 test("phaseNote frames plan steps as problems, asks for a matching level, and orders the review by stakes", () => {
@@ -262,7 +262,7 @@ test("goal rules and audit prompts carry the goal, the evidence demand and the m
 });
 
 test("planSituation names the plan, its phase and running step, and the next move", () => {
-  assert.match(planSituation(undefined, false), /^There is no active plan.*orchestrator_plan/);
+  assert.match(planSituation(undefined, false), /^There is no active plan.*may go to a new plan or to workers/);
   const plan = fixture();
   assert.match(planSituation(plan, true), /^Plan p1 \(0\/2 done · ● one\) is executing: the executor works on step one\. .*orchestrator_message/);
   plan.executor = { conversationId: 1, submissionId: 1, model: "m", asking: true };
