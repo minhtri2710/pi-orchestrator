@@ -512,7 +512,7 @@ export default function (pi: ExtensionAPI) {
   // A compaction may summarize the message that told the phase away, and another model may not have followed the plan's
   // messages: the next turn tells the phase again, with a checkpoint of the plan built from its state at that moment.
   pi.on("session_compact", () => { announced = undefined; });
-  pi.on("session_tree", () => { announced = undefined; });
+  pi.on("session_tree", (_event, ctx) => { announced = undefined; goalMode.leaveBranch(ctx); });
   pi.on("model_select", () => { announced = undefined; });
   registerRenderers(pi);
   pi.registerTool({

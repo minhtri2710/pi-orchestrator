@@ -6,7 +6,8 @@ export function createGoalMode(pi: ExtensionAPI, executorIsWorking: () => boolea
   /**
    * Goal mode: the goal set with /goal, the audit prompts sent for it, and whether the last run's reply marked it met or
    * blocked on the user.
-   * In memory only: it belongs to this session's live conversation, so a session switch, a reload or quitting ends it.
+   * In memory only: it belongs to this session's live conversation, so a session switch, a /tree move, a reload or
+   * quitting ends it.
    */
   let goal: { task: string; rounds: number; marked: boolean; blocked: boolean } | undefined;
   const GOAL_STATUS = "pi-orchestrator-goal";
@@ -19,6 +20,8 @@ export function createGoalMode(pi: ExtensionAPI, executorIsWorking: () => boolea
     if (goal) { goal.marked = false; goal.blocked = false; sections.goal = goalRules(goal.task); }
   };
   const reset = (ctx: ExtensionContext) => { goal = undefined; ctx.ui.setStatus(GOAL_STATUS, undefined); };
+
+  const leaveBranch = (ctx: ExtensionContext) => endGoal(ctx, "Goal mode ended: you moved to another branch.");
 
   function registerEvents() {
     pi.on("agent_end", (event) => { if (!goal) return; const text = lastAssistantText(event.messages); goal.marked = goalMarked(text); goal.blocked = goalBlocked(text); });
@@ -71,5 +74,5 @@ export function createGoalMode(pi: ExtensionAPI, executorIsWorking: () => boolea
     });
   }
 
-  return { beforeAgentStart, reset, registerEvents, registerCommands };
+  return { beforeAgentStart, reset, leaveBranch, registerEvents, registerCommands };
 }

@@ -157,7 +157,7 @@ It ends when:
 - Pi states that the goal is met, with evidence;
 - you stop the run or type `/goal off`;
 - the 20 checks are used up;
-- you change session, reload or close Pi.
+- you change session, move to another point with `/tree`, reload or close Pi.
 
 If only you can solve a problem, Pi says so and waits for your answer. While an executor runs a plan, no checks are sent.
 

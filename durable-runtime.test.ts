@@ -1233,6 +1233,23 @@ test("goal mode sends the task, adds its rules, audits each run that settles unm
   } finally { await h.close(); }
 });
 
+test("moving to another branch with /tree ends an active goal, and says so only when there was one", async () => {
+  const h = await orchestratorHarness();
+  try {
+    await h.handlers.session_tree({}, h.ctx);
+    assert.deepEqual(h.state.notes, []);
+    await h.commandsGoal("make the parser pass its tests");
+    await h.handlers.session_tree({}, h.ctx);
+    assert.match(h.state.notes.at(-1)!, /^Goal mode ended/);
+    assert.equal(h.state.statuses["pi-orchestrator-goal"], undefined);
+    await h.handlers.agent_settled({ aborted: false }, h.ctx);
+    assert.ok(!h.state.sent.some((message) => /^\[goal audit/.test(message.content)), "no audit on the other branch");
+    const event = { systemPromptOptions: { sections: {} as Record<string, string> } };
+    await h.handlers.before_agent_start(event, h.ctx);
+    assert.equal(event.systemPromptOptions.sections.goal, undefined);
+  } finally { await h.close(); }
+});
+
 test("/grill-me sends the alignment prompt as the user's message, with or without a task, queued only while a run streams", async () => {
   const h = await orchestratorHarness();
   try {
