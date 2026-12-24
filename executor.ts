@@ -209,13 +209,13 @@ export async function watchRun(runtime: DurableRuntime, ref: ExecutorRef, submis
  * when the conversation or model is missing or its model is in no level.
  */
 export type SwitchExecutorResult = { submissionId: number; next: ResolvedLevel; attempted: string[] } | { attempted: string[] } | { busy: true };
-export async function switchExecutorModel(runtime: DurableRuntime, ref: ExecutorRef, registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, attempted: readonly string[]): Promise<SwitchExecutorResult | undefined> {
+export async function switchExecutorModel(runtime: DurableRuntime, ref: ExecutorRef, registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, attempted: readonly string[], failure: JsonValue | undefined): Promise<SwitchExecutorResult | undefined> {
   const conversation = await runtime.harness.conversation(ref.conversationId as ConversationId, BACKGROUND_CONTEXT);
   const current = conversation && (await conversation.agent(BACKGROUND_CONTEXT)).model;
   if (!conversation || !current) return undefined;
   const spec = current.provider + "/" + current.modelId, levels = readLevels();
   if (!TASK_LEVELS.some((level) => levels[level]?.some((entry) => entry.model === spec))) return undefined;
-  const tried = [...new Set([...attempted, spec])], next = fallbackModel(levels, registry, current, tried);
+  const tried = [...new Set([...attempted, spec])], next = fallbackModel(levels, registry, current, tried, failure);
   if (!next) return { attempted: tried };
   return await conversation.commit(async (tx) => {
     let submissionId: number;

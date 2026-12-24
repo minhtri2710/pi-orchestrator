@@ -217,7 +217,7 @@ export default function (pi: ExtensionAPI) {
       let tried = "";
       if (outcome.status === "failed" && outcome.reason !== undefined && isTransientModelError(outcome.reason, outcome.detail)) {
         syncRuntimeModels(host, ctx.modelRegistry);
-        const switched = await switchExecutorModel(host, ref, ctx.modelRegistry, owner.executor.attemptedModels ?? []);
+        const switched = await switchExecutorModel(host, ref, ctx.modelRegistry, owner.executor.attemptedModels ?? [], outcome.detail);
         if (gen !== generation || plan !== owner || owner.executor?.submissionId !== id || !executionApproved) return;
         if (switched && "busy" in switched) return;
         if (switched) owner.executor.attemptedModels = switched.attempted;

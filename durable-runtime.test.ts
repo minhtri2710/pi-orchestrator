@@ -1414,8 +1414,8 @@ test("switchExecutorModel distinguishes ConversationBusy from a model in no leve
     },
   }) as any;
   try {
-    assert.equal(await switchExecutorModel(fakeRuntime({ provider: "x", modelId: "none" }), { conversationId: 7, submissionId: 1 }, registry, []), undefined);
-    assert.deepEqual(await switchExecutorModel(fakeRuntime({ provider: "b", modelId: "run" }, new ConversationBusy(7 as never)), { conversationId: 7, submissionId: 1 }, registry, []), { busy: true });
+    assert.equal(await switchExecutorModel(fakeRuntime({ provider: "x", modelId: "none" }), { conversationId: 7, submissionId: 1 }, registry, [], undefined), undefined);
+    assert.deepEqual(await switchExecutorModel(fakeRuntime({ provider: "b", modelId: "run" }, new ConversationBusy(7 as never)), { conversationId: 7, submissionId: 1 }, registry, [], undefined), { busy: true });
   } finally { unregister(); }
 });
 
@@ -1662,4 +1662,44 @@ test("an executor that finished during a slow reload is not reported as stopped;
       await h.shutdown("quit", ctx);
     }
   } finally { t.mock.timers.reset(); await h.close(); }
+});
+
+test("with the active preset's hard models out of quota the orchestrator's executor goes on on the next preset's, and a pick after their reset returns to the active preset", async (t) => {
+  const { fauxAssistantMessage, fauxProvider } = await import("@earendil-works/pi-ai");
+  const { parsePresets, presetLevels } = await import("@minhtri2710/pi-durable-shared/levels");
+  const { clearModelCooldowns } = await import("@minhtri2710/pi-durable-shared/cooldowns");
+  const presets = parsePresets([
+    { name: "gpt", levels: { hard: [{ model: "openai/gpt-5" }, { model: "openai/gpt-5-codex" }] } },
+    { name: "claude", levels: { hard: [{ model: "anthropic/claude-opus-4" }] } },
+  ], "gpt", "pi-utils.json");
+  const fauxes: Record<string, ReturnType<typeof fauxProvider>> = {
+    openai: fauxProvider({ provider: "openai", models: [{ id: "gpt-5" }, { id: "gpt-5-codex" }] }),
+    anthropic: fauxProvider({ provider: "anthropic", models: [{ id: "claude-opus-4" }] }),
+  };
+  const used: string[] = [];
+  const quota = () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "insufficient_quota: You exceeded your current quota. Resets in 2h" });
+  const registry = {
+    getAll: () => Object.values(fauxes).flatMap((faux) => faux.models), find: (provider: string, id: string) => fauxes[provider]?.getModel(id), getProvider: () => undefined,
+    hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }),
+    stream: (model: any, context: any, options: any) => fauxes[model.provider]!.provider.stream(model, context, options),
+    streamSimple: (model: any, context: any, options: any) => fauxes[model.provider]!.provider.streamSimple(model, context, options),
+  };
+  clearModelCooldowns();
+  const h = await orchestratorHarness({ autoApprove: true });
+  Object.assign(h.ctx.modelRegistry, { ...registry, find: (provider: string, id: string) => fauxes[provider]?.getModel(id) });
+  for (const [provider, faux] of Object.entries(fauxes)) faux.setResponses(Array.from({ length: 8 }, () => (context: any, options: any, _state: unknown, model: { id: string }) => {
+    used.push(`${provider}/${model.id}`);
+    return provider === "openai" ? quota() : h.hang(context, options);
+  }) as never);
+  const unregister = registerLevelsProvider(() => presetLevels(presets));
+  t.after(async () => { unregister(); clearModelCooldowns(); await h.run("off"); await h.close(); });
+  const record = () => h.tools.orchestrator_plan.execute("t", { goal: "g", level: "hard", steps: [{ id: "one", task: "do" }] }, undefined, undefined, h.ctx);
+  assert.equal((await record()).details.setup.model, "openai/gpt-5");
+  await until(() => used.length === 3);
+  assert.deepEqual(used, ["openai/gpt-5", "openai/gpt-5-codex", "anthropic/claude-opus-4"]);
+  assert.ok(!h.state.sent.some((message) => /^\[plan review\]/.test(message.content)), "the run goes on, not back to the planner");
+  assert.equal((await record()).details.setup.model, "anthropic/claude-opus-4", "while GPT cools a pick borrows Claude");
+    const now = Date.now.bind(Date);
+    t.mock.method(Date, "now", () => now() + 3 * 3_600_000);
+  assert.equal((await record()).details.setup.model, "openai/gpt-5");
 });

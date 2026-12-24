@@ -63,7 +63,7 @@ The settings apply to every session. They are in `~/.pi/agent/pi-orchestrator.js
 
 `enabled` works only in interactive Pi and only for a session with no saved plan state. If the file has a mistake in it, plans wait for approval, no executor is used, and Pi tells you. The commands do not overwrite the file until you fix it.
 
-The planner may choose another model, thinking level or set of tools for one plan. It can also ask for a **level**: easy, medium or hard. [pi-utils](https://github.com/minhtri2710/pi-utils) keeps the list of models for each level, and the least busy one you are signed in to is used. Without pi-utils a level is ignored.
+The planner may choose another model, thinking level or set of tools for one plan. It can also ask for a **level**: easy, medium or hard. [pi-utils](https://github.com/minhtri2710/pi-utils) keeps the models of each level in presets: the least busy one of the active preset is used, or one of the next preset while all of those are out of quota or not signed in. Without pi-utils a level is ignored.
 
 The executor's model is the first of these that is set: the one named in the plan, one from the level, your `executor` setting, the session's model.
 
@@ -133,7 +133,7 @@ Unless the plan limits its tools, the executor can read, change and search files
 
 ## When the executor's model fails
 
-Pi first retries on the same model. If a temporary error remains, such as a rate limit, a used-up quota or a server error, the executor moves to the next model of the levels that list its model. It keeps its conversation and the finished steps, and you see a notice.
+Pi first retries on the same model. If a temporary error remains, such as a rate limit, a used-up quota or a server error, the executor moves to another model of the levels that list its model, the active preset's before a borrowed one. It keeps its conversation and the finished steps, and you see a notice.
 
 A bad request or a sign-in error does not switch models. If no model is left, or the model is in no level, the plan goes back to the planner with the reason.
 
