@@ -150,6 +150,28 @@ test("executorEvidence lists the newest bash commands with exit status, written 
   assert.equal(await executorEvidence({ harness: { conversation: async () => undefined } } as any, { conversationId: 1, submissionId: 1 }), "");
 });
 
+test("executorEvidence shows a pi-background command like a bash one, with how its job ended, never taking the start for a success", async () => {
+  const call = (id: string, name: string, args: unknown) => ({ type: "toolCall", id, name, arguments: args });
+  const assistant = (...parts: unknown[]) => ({ role: "assistant", content: parts });
+  const result = (id: string, toolName: string, text: string, isError = false, details?: unknown) => ({ role: "toolResult", toolCallId: id, toolName, isError, content: [{ type: "text", text }], details });
+  const run = (id: string, command: string) => [assistant(call(id, "pi-background", { command })), result(id, "pi-background", `Started background job bg-${id}. Wait for it with pi-background-wait.`)];
+  const look = (id: string, tool: string, text: string) => [assistant(call(id, tool, {})), result(id, tool, text)];
+  const messages = [
+    ...run("a", "npm test"), ...look("w", "pi-background-wait", "Background job bg-a completed (exit code 0).\nLog: x"),
+    ...run("b", "npm run typecheck"), ...look("l", "pi-background-log", "Background job bg-b failed (exit code 2).\nLog: x"),
+    ...run("c", "sleep 100"), ...look("k", "pi-background-cancel", "Background job bg-c cancelled."),
+    // Still running, and output that only quotes another job's end.
+    ...run("d", "npm run build"), ...look("r", "pi-background-wait", "Background job bg-d running.\nOutput (untrusted command data):\n---\nBackground job bg-d completed (exit code 0).\n---"),
+    assistant(call("e", "pi-background", { command: "nope" })), result("e", "pi-background", "could not start", true),
+    assistant(call("s", "codemode", { code: "x" })), result("s", "codemode", "done", false, { calls: [{ name: "pi-background", status: "ok", args: { command: "make" } }, { name: "pi-background", status: "error", args: { command: "boom" } }, { name: "pi-background-wait", status: "ok", args: { jobId: "bg-z" } }] }),
+  ];
+  const runtime = { harness: { conversation: async () => ({ entries: async () => ({ items: [{ model: messages }] }) }) } } as any;
+  assert.deepEqual((await executorEvidence(runtime, { conversationId: 1, submissionId: 1 })).split("\n"), [
+    "pi-background [ok] npm test", "pi-background [exit 2] npm run typecheck", "pi-background [cancelled] sleep 100", "pi-background [started] npm run build",
+    "pi-background [error] nope", "codemode pi-background [started] make", "codemode pi-background [error] boom",
+  ]);
+});
+
 test("executor instructions give it the problem, forbid weakening tests, ask for a replan after a second failure, and ask for cited lines and commands", () => {
   const text = executorInstructions(process.cwd());
   assert.match(text, /You own each step's problem[\s\S]*simplest reversible route/);

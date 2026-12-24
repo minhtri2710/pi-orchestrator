@@ -255,9 +255,17 @@ function outcomeOf(result: Msg | undefined): string {
   if (code !== undefined && String(code) !== "0") return "exit " + String(code);
   return result.isError ? "error" : "ok";
 }
+/** The job a pi-background start names, and how a later wait, log or cancel says it ended; both on the result's first line. */
+const JOB_STARTED = /^Started background job (\S+?)\./;
+const JOB_ENDED = /^Background job (\S+) (?:already |ended before the cancel took effect: )?(completed|failed|cancelled)(?: \(exit code (-?\d+)\))?/;
+/** A background command's start is no success: it reads "started" until a result says how the job ended. */
+function jobOutcome(result: Msg | undefined, ended: Map<string, string>): string {
+  if (!result || result.isError) return outcomeOf(result);
+  return ended.get(JOB_STARTED.exec(textOf(result.content))?.[1] ?? "") ?? "started";
+}
 /**
- * What the executor ran, as a planner can check its claims against: the newest bash commands with their exit status, the
- * files it edited or wrote, and each code mode script's nested calls, oldest first, at most 14 lines and 3000 characters.
+ * What the executor ran, as a planner can check its claims against: the newest bash and pi-background commands with their exit
+ * status, the files it edited or wrote, and each code mode script's nested calls, oldest first, at most 14 lines and 3000 characters.
  * Read from the conversation, not from what the executor said; every line is one line of plain text, cut by `preview`.
  */
 export async function executorEvidence(runtime: DurableRuntime, ref: ExecutorRef): Promise<string> {
@@ -268,7 +276,13 @@ export async function executorEvidence(runtime: DurableRuntime, ref: ExecutorRef
   const page = await conversation.entries({ order: "descending" }, EVIDENCE_ENTRIES, undefined, BACKGROUND_CONTEXT);
   for (const entry of [...page.items].reverse()) messages.push(...(entry.model ?? []) as unknown as Msg[]);
   const results = new Map<string, Msg>();
-  for (const message of messages) if (message.role === "toolResult" && typeof message.toolCallId === "string") results.set(message.toolCallId, message);
+  const ended = new Map<string, string>();
+  for (const message of messages) {
+    if (message.role !== "toolResult") continue;
+    if (typeof message.toolCallId === "string") results.set(message.toolCallId, message);
+    const job = /^pi-background-(wait|log|cancel)$/.test(message.toolName ?? "") ? JOB_ENDED.exec(textOf(message.content)) : null;
+    if (job) ended.set(job[1]!, job[2] === "completed" ? "ok" : job[2] === "cancelled" ? "cancelled" : job[3] ? "exit " + job[3] : "error");
+  }
   const lines: string[] = [];
   for (const message of messages) {
     if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
@@ -276,11 +290,14 @@ export async function executorEvidence(runtime: DurableRuntime, ref: ExecutorRef
       if (part.type !== "toolCall" || !part.name) continue;
       const result = part.id ? results.get(part.id) : undefined;
       if (part.name === "bash") lines.push("bash [" + outcomeOf(result) + "] " + preview(argOf(part.arguments, "command") ?? "", 140));
+      else if (part.name === "pi-background") lines.push("pi-background [" + jobOutcome(result, ended) + "] " + preview(argOf(part.arguments, "command") ?? "", 140));
       else if (part.name === "edit" || part.name === "write") lines.push(part.name + " [" + outcomeOf(result) + "] " + preview(argOf(part.arguments, "path") ?? "", 140));
       else if (part.name === "codemode") {
         for (const call of result ? decodeCodemodeCalls(result) : []) {
-          if (call.name !== "bash" && call.name !== "edit" && call.name !== "write") continue;
-          lines.push("codemode " + call.name + " [" + call.status + "] " + preview(callArg(call.args) ?? "", 140));
+          if (call.name !== "bash" && call.name !== "edit" && call.name !== "write" && call.name !== "pi-background") continue;
+          // A script's rows carry no result, so a job it started stays "started".
+          const status = call.name === "pi-background" && call.status === "ok" ? "started" : call.status;
+          lines.push("codemode " + call.name + " [" + status + "] " + preview(callArg(call.args) ?? "", 140));
         }
       }
     }

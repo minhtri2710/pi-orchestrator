@@ -127,7 +127,7 @@ You can keep talking to Pi meanwhile. The planner cannot edit files while the ex
 
 A line under the progress list shows its last tool call and how long ago it did something.
 
-For the review, the planner sees the executor's evidence and also a list of what it really ran: up to 14 of its latest commands and file changes, read from its conversation.
+For the review, the planner sees the executor's evidence and also a list of what it really ran: up to 14 of its latest commands and file changes, read from its conversation. A command it started with pi-background shows its exit status once the executor waited for it or read its log with a direct tool call, and `started` otherwise.
 
 Unless the plan limits its tools, the executor can read, change and search files, run commands, and use the MCP servers in `~/.pi/agent/mcp.json`. It has code mode when Pi's `defaultTools` setting turns it on. With [pi-guards](https://github.com/minhtri2710/pi-guards) installed, its risky commands wait for your answer.
 
