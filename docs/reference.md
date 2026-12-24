@@ -22,7 +22,7 @@ For people who already use pi-orchestrator and want the details. New here? Start
 - **Planner**: your own Pi session. It writes the plan and reviews the result, on the model you chose for the session.
 - **Executor**: a separate agent that carries out the plan, in its own conversation and on its own model.
 - **Direct plan**: a plan your session carries out itself, because no other model is set for the executor.
-- **Replan**: throwing the plan away and writing a new one, because something it relied on is not true.
+- **Replan**: throwing the plan away, because something it relied on is not true.
 
 ## Commands
 
@@ -124,7 +124,7 @@ The executor has the plan and your project rules (`AGENTS.md` or `CLAUDE.md`), b
 You can keep talking to Pi meanwhile. The planner cannot edit files while the executor works; it passes your wishes on.
 
 - **It has a question.** The executor asks the planner and waits. The planner answers, or asks you.
-- **It finds the plan is wrong.** It asks for a replan. The plan is thrown away and the planner writes a new one.
+- **It finds the plan is wrong.** It asks for a replan. The plan is thrown away, and the planner writes a new one, hands the work to workers, or stops.
 - **It stops early.** The planner gets the plan back, sees why, and can send the executor on.
 
 A line under the progress list shows its last tool call and how long ago it did something.
