@@ -2097,3 +2097,153 @@ test("a review waiting for its branch survives a reload and reopening", async ()
     assert.equal(reviews(h).length, 1, "delivered is not delivered again");
   } finally { await h.run("off", ctx); await h.shutdown("quit", ctx); await h.close(); }
 });
+
+/** Ends the session as /quit or /reload does; a reload leaves the old ctx throwing, as Pi's stale one does. */
+async function end(h: Awaited<ReturnType<typeof orchestratorHarness>>, reason: "quit" | "reload", ctx: any) {
+  await h.shutdown(reason, ctx);
+  if (reason === "reload") Object.defineProperty(ctx, "ui", { get() { throw new Error("This extension ctx is stale"); } });
+}
+/** Runs `act` once, inside the first status shown that `when` accepts: the watcher shows it just before it saves. */
+function onStatus(ctx: any, when: (text: string) => boolean, act: () => void) {
+  const show = ctx.ui.setStatus;
+  let done = false;
+  ctx.ui.setStatus = (key: string, text: string | undefined) => { show(key, text); if (!done && when(text ?? "")) { done = true; act(); } };
+}
+
+// A quit while reading closes the store, so the old watcher could not save or send anyway.
+for (const [reason, at] of [["quit", "saving the review"], ["reload", "saving the review"], ["reload", "reading what the executor ran"]] as const)
+  test(`a ${reason} while the watcher is ${at} sends nothing from the old session, and the review arrives once after it`, async () => {
+    const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+    const id = `watch-${reason}-${at.split(" ")[0]}`, ctx = h.make(id, AGENT_DIR), next = h.make(id, AGENT_DIR);
+    try {
+      await h.start(ctx);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      h.faux.setResponses([async () => { await gate; return fauxAssistantMessage("done"); }] as never);
+      await h.plan(ctx);
+      let ended: Promise<void> | undefined;
+      if (at === "saving the review") onStatus(ctx, (text) => /1 waiting/.test(text), () => queueMicrotask(() => { ended = end(h, reason, ctx); }));
+      else {
+        const runtime = await getDurableRuntime(ctx, "pi-orchestrator"), find = runtime.harness.conversation.bind(runtime.harness);
+        (runtime.harness as any).conversation = async (...args: Parameters<typeof find>) => {
+          const conversation = (await find(...args))!, entries = conversation.entries.bind(conversation);
+          (conversation as any).entries = async (...query: Parameters<typeof entries>) => {
+            const read = await entries(...query);
+            if (query[1] === 200 && !ended) await (ended = end(h, reason, ctx));
+            return read;
+          };
+          return conversation;
+        };
+      }
+      release();
+      await until(() => ended !== undefined);
+      await ended;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(reviews(h).length, 0, "the ending session sends nothing");
+      await h.start(next);
+      await h.modeOn(next);
+      await until(() => reviews(h).length === 1);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(reviews(h).length, 1);
+    } finally { await h.run("off", next); await h.shutdown("quit", next); await h.close(); }
+  });
+
+for (const [reason, save] of [["reload", "succeeds"], ["quit", "succeeds"], ["reload", "fails"]] as const)
+  test(`a ${reason} while the watcher saves a switch to another model, which ${save}, ends the old watcher without a notice or an error`, async () => {
+    const unregister = registerLevelsProvider(() => ({ hard: [{ model: "b/run" }, { model: "b/alt" }] }));
+    const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+    const id = `watch-switch-${reason}-${save}`, ctx = h.make(id, AGENT_DIR), next = h.make(id, AGENT_DIR);
+    let ended: Promise<void> | undefined, switched = false, followed = 0;
+    const stop = onModelFallback(() => { switched = true; });
+    try {
+      await h.start(ctx);
+      h.faux.setResponses([() => fauxAssistantMessage("", { stopReason: "error", errorMessage: "insufficient_quota: You exceeded your current quota" }), h.hang] as never);
+      const runtime = await getDurableRuntime(ctx, "pi-orchestrator"), commit = runtime.harness.commit.bind(runtime.harness);
+      const end_ = async () => {
+        await end(h, reason, ctx);
+        const submission = runtime.harness.submission.bind(runtime.harness);
+        (runtime.harness as any).submission = (...args: Parameters<typeof submission>) => { followed++; return submission(...args); };
+      };
+      // The state save is the commit that follows the status the watcher shows once it has switched.
+      let saving = false;
+      onStatus(ctx, () => switched, () => { saving = true; });
+      (runtime.harness as any).commit = async (...change: Parameters<typeof commit>) => {
+        if (!saving || ended) return commit(...change);
+        if (save === "fails") { await (ended = end_()); throw new Error("disk full"); }
+        const saved = await commit(...change);
+        await (ended = end_());
+        return saved;
+      };
+      await h.plan(ctx);
+      await until(() => ended !== undefined);
+      await ended;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(followed, 0, "the old watcher does not take up the new run");
+      assert.ok(!h.state.notes.some((note) => /Orchestrator executor:/.test(note)));
+      assert.equal(reviews(h).length, 0);
+    } finally { stop(); unregister(); await h.run("off", next); await h.shutdown("quit", next); await h.close(); }
+  });
+
+test("the mode switched off while the watcher reads what the executor ran gets no review", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const ctx = h.make("watch-off", AGENT_DIR);
+  try {
+    await h.start(ctx);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    h.faux.setResponses([async () => { await gate; return fauxAssistantMessage("done"); }] as never);
+    await h.plan(ctx);
+    let off = false;
+    const runtime = await getDurableRuntime(ctx, "pi-orchestrator"), find = runtime.harness.conversation.bind(runtime.harness);
+    (runtime.harness as any).conversation = async (...args: Parameters<typeof find>) => {
+      const conversation = (await find(...args))!, entries = conversation.entries.bind(conversation);
+      (conversation as any).entries = async (...query: Parameters<typeof entries>) => {
+        const read = await entries(...query);
+        if (query[1] === 200 && !off) { off = true; await h.run("off", ctx); }
+        return read;
+      };
+      return conversation;
+    };
+    release();
+    await until(() => off);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(reviews(h).length, 0);
+  } finally { await h.run("off", ctx); await h.shutdown("quit", ctx); await h.close(); }
+});
+
+for (const from of ["the retry timer", "a load"] as const)
+  test(`a reload while a message sent by ${from} is being saved raises no unhandled error`, async () => {
+    const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+    const id = `send-${from.split(" ")[1]}`, ctx = h.make(id, AGENT_DIR), next = h.make(id, AGENT_DIR), last = h.make(id, AGENT_DIR);
+    try {
+      await h.start(ctx);
+      const release = await launched(h, finishStep, ctx);
+      h.state.idle = false;
+      release();
+      await until(() => h.state.notes.length > 0 || reviews(h).length > 0 || h.state.statuses["pi-orchestrator"]?.includes("1 waiting") === true);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const runtime = await getDurableRuntime(ctx, "pi-orchestrator"), commit = runtime.harness.commit.bind(runtime.harness);
+      let ended: Promise<void> | undefined;
+      const hook = (ending: any) => {
+        (runtime.harness as any).commit = async (...change: Parameters<typeof commit>) => {
+          if (ended || reviews(h).length === 0) return commit(...change);
+          await (ended = end(h, "reload", ending));
+          throw new Error("disk full");
+        };
+      };
+      if (from === "a load") {
+        await end(h, "reload", ctx);
+        h.state.idle = true;
+        hook(next);
+        await h.start(next);
+        await h.modeOn(next);
+      } else {
+        hook(ctx);
+        h.state.idle = true;
+      }
+      await until(() => ended !== undefined);
+      await ended;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(reviews(h).length, 1);
+    } finally { await h.start(last); await h.run("off", last); await h.shutdown("quit", last); await h.close(); }
+  });

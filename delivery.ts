@@ -29,7 +29,7 @@ export function createDelivery(pi: ExtensionAPI, host: { current: (entry: Pendin
       waiting = waiting.filter((other) => other !== entry);
       removed = true;
     }
-    if (busy && !closed) { timer = setTimeout(() => void deliver(ctx).catch((error) => host.fail(ctx, error)), POLL_MS); timer.unref?.(); }
+    if (busy && !closed) { timer = setTimeout(() => void deliver(ctx).catch((error) => { if (!closed) host.fail(ctx, error); }), POLL_MS); timer.unref?.(); }
     host.changed(ctx);
     if (removed) await host.save();
   }
