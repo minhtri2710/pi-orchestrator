@@ -1895,3 +1895,26 @@ test("a quit during the close a reload left pending waits for that close", async
     await quitting;
   } finally { t.mock.timers.reset(); release(); await h.close(); }
 });
+
+test("a replacement instance that quits while a reload's shutdown is still flushing leaves no pending close", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const next = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const ctx = h.make();
+  const handoffs: Map<string, unknown> = (globalThis as any)[Symbol.for("pi-orchestrator.handoffs")];
+  let release!: () => void, held = false;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    await h.start(ctx);
+    await h.plan(ctx);
+    const { harness } = await getDurableRuntime(ctx, "pi-orchestrator"), usage = harness.usage.bind(harness);
+    harness.usage = (async (...args: Parameters<typeof usage>) => { if (!held) { held = true; await gate; } return usage(...args); }) as typeof usage;
+    const reloading = h.shutdown("reload", ctx);
+    await until(() => held);
+    await next.start(ctx);
+    await next.modeOn(ctx);
+    await next.shutdown("quit", ctx);
+    release();
+    await reloading;
+    assert.equal(handoffs.has(ctx.sessionManager.getSessionId()), false);
+  } finally { release(); await next.close(); await h.close(); }
+});

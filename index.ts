@@ -938,7 +938,6 @@ export default function (pi: ExtensionAPI) {
     dropStepHandlers(onStep, event.reason === "reload");
     cancelHandoff(ctx);
     current = undefined;
-    if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {});
     if (reloadedSession) {
       // The old ctx is invalid by the time we know the reload disabled this extension.
       const sid = reloadedSession, dir = ctx.sessionManager.getSessionDir();
@@ -954,8 +953,10 @@ export default function (pi: ExtensionAPI) {
       }, RELOAD_GRACE_MS);
       timer.unref?.();
       handoffs.set(sid, timer);
-      return;
     }
+    // Flushed after the timer is armed, so a shutdown that finishes during the flush cancels it.
+    if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {});
+    if (event.reason === "reload") return;
     // The slot an earlier /reload of this instance left null has nobody to wait for now.
     const slot = plan?.executor?.conversationId;
     if (slot !== undefined && stepHandlers.get(slot) === null) setStepHandler(slot, undefined);
