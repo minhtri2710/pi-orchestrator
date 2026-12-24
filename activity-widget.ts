@@ -4,10 +4,14 @@ import type { DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runt
 import { executorActivity, type ExecutorActivity } from "./executor.ts";
 import { checklist, type PaintKind, type Plan } from "./orchestrator-utils.ts";
 
-type Session = { enabled: boolean; executionApproved: boolean; plan: Plan | undefined; runtime: DurableRuntime | undefined; generation: number };
+type Session = { enabled: boolean; executionApproved: boolean; plan: Plan | undefined; runtime: DurableRuntime | undefined; generation: number; waiting: number };
 
 export function createActivityWidget(session: () => Session) {
   const phaseStatus = () => {
+    const { waiting } = session(), phase = currentPhase();
+    return waiting ? `${phase ?? "orchestrator"} · ${waiting} waiting` : phase;
+  };
+  const currentPhase = () => {
     const { enabled, executionApproved, plan } = session();
     if (!enabled) return undefined;
     if (executionApproved) {

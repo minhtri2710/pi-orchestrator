@@ -44,7 +44,7 @@ const guardsStub = { version: 1, extensions: () => [], opened: () => {}, closed:
 function context(sessionId: string) {
   return {
     cwd: process.cwd(),
-    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "" },
+    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "", getLeafId: () => null, getEntry: () => undefined, getBranch: () => [] },
     modelRegistry: { getAll: () => [], getProvider: () => undefined },
   } as any;
 }
@@ -71,17 +71,17 @@ async function orchestratorHarness(config?: Config, settings: object = {}) {
   faux.setResponses(Array.from({ length: 8 }, () => hang) as never);
   const models: Record<string, any> = { "s/own": { provider: "s", id: "own", reasoning: true }, "b/run": faux.getModel(), "b/alt": faux.getModel("alt") };
   const renderers: Record<string, Function> = {};
-  const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; triggerTurn?: boolean; display?: boolean; details?: any }[], widget: undefined as string[] | undefined, thinking: "medium", confirm: async () => true, pane: undefined as undefined | ((component: any, done: (value: unknown) => void) => Promise<void> | void), userSent: [] as { text: string; deliverAs?: string }[], statuses: {} as Record<string, string | undefined>, idle: true };
+  const state = { model: models["s/own"], notes: [] as string[], entries: [] as { type: string; data: any }[], sent: [] as { content: string; deliverAs?: string; triggerTurn?: boolean; display?: boolean; details?: any }[], widget: undefined as string[] | undefined, thinking: "medium", confirm: async () => true, pane: undefined as undefined | ((component: any, done: (value: unknown) => void) => Promise<void> | void), userSent: [] as { text: string; deliverAs?: string }[], branch: ["root"], known: new Set(["root"]), statuses: {} as Record<string, string | undefined>, idle: true };
   let active = ["read", "bash", "edit", "ffgrep", "docs_lookup"];
   const pi = {
-    on: (name: string, fn: Function) => { handlers[name] = fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
+    on: (name: string, fn: Function) => { const first = handlers[name]; handlers[name] = first ? async (...args: unknown[]) => { await first(...args); return fn(...args); } : fn; }, registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; },
     getAllTools: () => ["read", "bash", "edit", "ffgrep", "docs_lookup", "codemode", "orchestrator_plan", "orchestrator_review", "orchestrator_message", "teamwork_workflow", "orchestrator_step"].map((name) => ({ name, ...(name === "docs_lookup" ? { annotations: { readOnlyHint: true } } : {}), ...(name === "codemode" ? { reachesTools: () => "all" } : {}) })),
     getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }, sendMessage: (message: any, options: any) => { state.sent.push({ content: message.content, deliverAs: options?.deliverAs, triggerTurn: options?.triggerTurn, display: message.display, details: message.details }); }, sendUserMessage: (text: string, options: any) => { state.userSent.push({ text, deliverAs: options?.deliverAs }); }, registerMessageRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, registerEntryRenderer: (name: string, fn: Function) => { renderers[name] = fn; }, appendEntry: (type: string, data: unknown) => { state.entries.push({ type, data }); },
     getSettings: () => settings, getThinkingLevel: () => state.thinking, setThinkingLevel: (level: string) => { state.thinking = level; },
   };
   orchestrator(pi as any);
   const make = (sessionId = `memory-${crypto.randomUUID()}`, dir = "") => ({ cwd: process.cwd(), hasUI: true, isIdle: () => state.idle, mode: config?.enabled ? "tui" : undefined, get model() { return state.model; },
-    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => dir },
+    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => dir, getLeafId: () => state.branch.at(-1)!, getEntry: (id: string) => (state.known.has(id) ? {} : undefined), getBranch: () => state.branch.map((id) => ({ id })) },
         modelRegistry: { getAll: () => faux.models, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple, find: (provider: string, id: string) => models[`${provider}/${id}`] },
     ui: { custom: (factory: Function) => new Promise((resolve) => { const component = factory({ terminal: { rows: 40 }, requestRender: () => {} }, { fg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), resolve); void Promise.resolve(state.pane?.(component, resolve)); }), notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: (key: string, text?: string) => { state.statuses[key] = text; }, setWidget: (_key: string, widget: any) => { if (typeof widget !== "function") { state.widget = widget; return; } const paint = () => { state.widget = component.render(200); }; const component = widget({ requestRender: paint }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }); paint(); } } }) as any;
   const ctx = make();
@@ -1989,4 +1989,111 @@ test("a step whose save never settles does not hang a reload", async (t) => {
     assert.equal(down, true);
     await reloading;
   } finally { t.mock.timers.reset(); letSave(); await h.start(); await h.run("off"); await h.close(); }
+});
+
+/** Moves the session to another branch, or back: /tree as the orchestrator sees it. */
+function goTo(h: Awaited<ReturnType<typeof orchestratorHarness>>, ...branch: string[]) {
+  h.state.branch = branch;
+  for (const id of branch) h.state.known.add(id);
+  return h.handlers.session_tree({}, h.ctx);
+}
+const reviews = (h: { state: { sent: { content: string }[] } }) => h.state.sent.filter((message) => /^\[(plan review|executor question|plan replan)\]/.test(message.content));
+/** A plan launched on the branch ["root", "a"], whose executor makes `call` once `release` is called. */
+async function launched(h: Awaited<ReturnType<typeof orchestratorHarness>>, call: object, ctx = h.ctx) {
+  h.state.branch = ["root", "a"]; h.state.known.add("a");
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; }), asked = { count: 0 };
+  h.faux.setResponses([async () => { asked.count++; await gate; return fauxAssistantMessage(fauxToolCall("orchestrator_step", call as never), { stopReason: "toolUse" }); }, h.hang, h.hang] as never);
+  await h.tools.orchestrator_plan.execute("t", { goal: "the launched goal", steps: [{ id: "one", task: "do" }] }, undefined, undefined, ctx);
+  await until(() => asked.count === 1);
+  return release;
+}
+const finishStep = { action: "complete_step", stepId: "one", evidence: "ran it" };
+
+for (const [name, call, header] of [
+  ["a review", finishStep, /^\[plan review\] Every step is done/],
+  ["a question", { action: "ask", evidence: "which port?" }, /^\[executor question\][\s\S]*which port\?/],
+  ["a replan request", { action: "replan", evidence: "wrong premise" }, /^\[plan replan\][\s\S]*wrong premise/],
+] as const) test(name + " made while the session is on another branch waits, is told of once, and arrives once on the launch branch", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    const release = await launched(h, call);
+    await goTo(h, "root", "b");
+    h.state.notes.length = 0;
+    release();
+    await until(() => h.state.notes.length > 0);
+    await h.handlers.agent_settled({ aborted: false }, h.ctx);
+    assert.equal(h.state.notes.filter((note) => /waits for the branch/.test(note)).length, 1);
+    assert.equal(reviews(h).length, 0, "nothing goes into the other branch");
+    assert.match(h.state.statuses["pi-orchestrator"]!, /· 1 waiting$/);
+    await h.run("status");
+    assert.match(h.state.notes.at(-1)!, /Waiting for its branch:\n[\s\S]*\[(plan review|executor question|plan replan)\]/);
+    assert.equal(reviews(h).length, 0, "reading it does not deliver it");
+    await goTo(h, "root", "a", "later");
+    assert.equal(reviews(h).length, 1);
+    assert.match(reviews(h)[0]!.content, header);
+    await goTo(h, "root", "b");
+    await goTo(h, "root", "a");
+    assert.equal(reviews(h).length, 1, "once");
+    assert.doesNotMatch(h.state.statuses["pi-orchestrator"] ?? "", /waiting/);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("a waiting message is sent only while the session is idle or inside a run, and is retried without an event", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    const release = await launched(h, finishStep);
+    h.state.idle = false;
+    release();
+    await until(() => /1 waiting/.test(h.state.statuses["pi-orchestrator"] ?? ""));
+    assert.equal(reviews(h).length, 0, "busy outside a run, as while a /tree summarizes a branch");
+    h.state.idle = true;
+    await until(() => reviews(h).length === 1);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("off its branch the plan is not injected, no new plan or decision is taken, and edits stay blocked", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    const release = await launched(h, finishStep);
+    for (const phase of ["running", "in review"]) {
+      await goTo(h, "root", "b");
+      const { section, note } = await beforeRequest(h);
+      assert.ok(section, phase);
+      assert.equal(note, undefined, "no phase or plan of the other branch: " + phase);
+      await assert.rejects(h.plan(), /No new plan was recorded[\s\S]*on another branch[\s\S]*session entry a[\s\S]*\/tree/);
+      await assert.rejects(h.review("finish"), /on another branch/);
+      assert.match((await h.handlers.tool_call({ toolName: "edit", input: {} }, h.ctx))!.reason, /blocked[\s\S]*on another branch/);
+      await goTo(h, "root", "a");
+      assert.match((await beforeRequest(h)).note!, /the launched goal/);
+      if (phase === "running") { release(); await until(() => reviews(h).length === 1); }
+    }
+    await h.review("finish");
+    await goTo(h, "root", "b");
+    assert.doesNotMatch((await beforeRequest(h)).note ?? "", /the launched goal/, "a finished plan stays with its branch");
+    await h.plan();
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("a review waiting for its branch survives a reload and reopening", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const ctx = h.make("waiting-review", AGENT_DIR);
+  try {
+    await h.start(ctx);
+    const release = await launched(h, finishStep, ctx);
+    h.state.branch = ["root", "b"]; h.state.known.add("b");
+    release();
+    await until(() => h.state.notes.some((note) => /waits for the branch/.test(note)));
+    await h.shutdown("quit", ctx);
+    await h.start(ctx);
+    await h.modeOn(ctx);
+    assert.equal(reviews(h).length, 0);
+    h.state.branch = ["root", "a"];
+    await h.handlers.session_tree({}, ctx);
+    assert.equal(reviews(h).length, 1);
+    await h.shutdown("quit", ctx);
+    await h.start(ctx);
+    await h.modeOn(ctx);
+    assert.equal(reviews(h).length, 1, "delivered is not delivered again");
+  } finally { await h.run("off", ctx); await h.shutdown("quit", ctx); await h.close(); }
 });

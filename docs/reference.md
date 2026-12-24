@@ -141,6 +141,15 @@ A bad request or a sign-in error does not switch models. If no model is left, or
 
 A direct plan runs in your session, so its model is not switched here. pi-utils can do that.
 
+## Moving around with /tree
+
+A plan belongs to the session, and what it hands back belongs to the branch it was launched on: approving a plan on a branch launches it there.
+
+- On another branch, Pi is not told about the plan. While it runs or awaits review, Pi cannot record a new plan there, decide on it or use edit and write. `/orchestrator off` ends it.
+- A review, a question or a replan request made meanwhile waits and is saved with the session. You are told once, the status line counts it, and `/orchestrator status` shows it.
+- Back on the launch branch it is delivered once, which may start a turn by itself. If two branches both contain the launch, the one you are on first gets it.
+- A step's progress note made while you are elsewhere is not sent; the plan and the review still show it.
+
 ## Closing and reopening Pi
 
 The plan and its progress are saved with the session. Pi records which executor owns a plan at the same time it starts that executor, before announcing it.

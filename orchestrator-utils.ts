@@ -17,6 +17,8 @@ export type Plan = {
   approved: boolean;
   phase: "plan" | "execute" | "review" | "complete";
   createdAt: string;
+  /** The session entry it was launched at: its messages go to the branch holding that entry. */
+  anchor?: string | null;
   setup?: ExecutorSetup;
   direct?: boolean;
   executor?: {
