@@ -48,6 +48,7 @@ import {
   sendToExecutor,
   setStepHandler,
   startExecutor,
+  stepHandlers,
   watchRun,
   type ExecutorRef,
   type ExecutorSettings,
@@ -915,10 +916,14 @@ export default function (pi: ExtensionAPI) {
     },
   });
   goalMode.registerCommands();
-  pi.on("session_start", (_event, ctx) => {
+  /** Stops the close that a /reload left pending for the session. */
+  const cancelHandoff = (ctx: ExtensionContext) => {
     const sid = ctx.sessionManager.getSessionId();
     clearTimeout(handoffs.get(sid));
     handoffs.delete(sid);
+  };
+  pi.on("session_start", (_event, ctx) => {
+    cancelHandoff(ctx);
     reviewNotes = undefined; goalMode.reset(ctx);
     resetActivity(); announced = undefined; fresh = false; startupError = undefined;
     watchCancel.cancel(); watchCancel = withCancel(BACKGROUND_CONTEXT); current = ctx; loadConfig(ctx);
@@ -931,6 +936,7 @@ export default function (pi: ExtensionAPI) {
     reloadedSession = event.reason === "reload" ? ctx.sessionManager.getSessionId() : undefined;
     resetActivity(); watchCancel.cancel(); watching.clear();
     dropStepHandlers(onStep, event.reason === "reload");
+    cancelHandoff(ctx);
     current = undefined;
     if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {});
     if (reloadedSession) {
@@ -950,7 +956,11 @@ export default function (pi: ExtensionAPI) {
       handoffs.set(sid, timer);
       return;
     }
+    // The slot an earlier /reload of this instance left null has nobody to wait for now.
+    const slot = plan?.executor?.conversationId;
+    if (slot !== undefined && stepHandlers.get(slot) === null) setStepHandler(slot, undefined);
     activeRuntimeCtx = undefined;
+    await closings.get(ctx.sessionManager.getSessionId());
     await closeRuntime(ctx);
     runtime = undefined; initialized = false; initializing = undefined;
   });

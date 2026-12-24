@@ -1837,3 +1837,61 @@ test("a step parked by a reload that never comes back is stored through the clos
     assert.ok(h.state.notes.some((note) => /stopped.*running again/.test(note)));
   } finally { t.mock.timers.reset(); await h.run("off", ctx); await h.shutdown("quit", ctx); await h.close(); }
 });
+
+test("after two reload shutdowns the instance that takes over keeps its runtime past the grace", async (t) => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const ctx = h.make();
+  try {
+    await h.start(ctx);
+    await h.plan(ctx);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await h.shutdown("reload", ctx);
+    await h.shutdown("reload", ctx);
+    await h.start(ctx);
+    await h.modeOn(ctx);
+    const runtime = await getDurableRuntime(ctx, "pi-orchestrator");
+    t.mock.timers.tick(RELOAD_GRACE_MS);
+    t.mock.timers.reset();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(isOpen(ctx, "pi-orchestrator", runtime));
+  } finally { t.mock.timers.reset(); await h.run("off", ctx); await h.shutdown("quit", ctx); await h.close(); }
+});
+
+test("a quit after a reload leaves no pending close and no step slot waiting", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const ctx = h.make();
+  const handoffs: Map<string, unknown> = (globalThis as any)[Symbol.for("pi-orchestrator.handoffs")];
+  try {
+    await h.start(ctx);
+    const { conversationId } = (await h.plan(ctx)).details.executor;
+    await h.shutdown("reload", ctx);
+    assert.equal(stepHandlers.get(conversationId), null);
+    await h.shutdown("quit", ctx);
+    assert.equal(handoffs.has(ctx.sessionManager.getSessionId()), false);
+    assert.equal(stepHandlers.has(conversationId), false);
+  } finally { await h.close(); }
+});
+
+test("a quit during the close a reload left pending waits for that close", async (t) => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const ctx = h.make();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    await h.start(ctx);
+    await h.plan(ctx);
+    const { harness } = await getDurableRuntime(ctx, "pi-orchestrator"), submission = harness.submission.bind(harness);
+    // Holds the pending close where it asks whether the executor still runs, before it closes anything.
+    harness.submission = (async (...args: Parameters<typeof submission>) => { await gate; return submission(...args); }) as typeof submission;
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await h.shutdown("reload", ctx);
+    t.mock.timers.tick(RELOAD_GRACE_MS);
+    t.mock.timers.reset();
+    let quit = false;
+    const quitting = h.shutdown("quit", ctx).then(() => { quit = true; });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(quit, false);
+    release();
+    await quitting;
+  } finally { t.mock.timers.reset(); release(); await h.close(); }
+});
