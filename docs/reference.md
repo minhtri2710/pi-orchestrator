@@ -146,7 +146,7 @@ The plan and its progress are saved with the session. Pi records which executor 
 - With `autoApprove` on, a running executor carries on when you open the session again.
 - With `autoApprove` off, the executor stops and the plan needs your approval again. Finished steps stay finished.
 
-A `/reload` keeps the executor running. If pi-orchestrator is not loaded again within a minute, because the reload turned it off or took that long, the executor is stopped and the session lock released. When pi-orchestrator loads again you are told if the executor was stopped, and the plan goes on as after reopening the session. With `pi --no-session` it is gone.
+A `/reload` keeps the executor running. A step it records while pi-orchestrator is reloading waits and is applied once pi-orchestrator is loaded again. If pi-orchestrator is not loaded again within a minute, because the reload turned it off or took that long, the executor is stopped and the session lock released. When pi-orchestrator loads again you are told if the executor was stopped, and the plan goes on as after reopening the session. With `pi --no-session` it is gone.
 
 ## Goal mode
 

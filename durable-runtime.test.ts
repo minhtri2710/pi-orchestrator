@@ -10,7 +10,7 @@ import { initTheme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { writeConfig, type Config } from "./orchestrator-utils.ts";
 import { modelLoad, onModelFallback, registerLevelsProvider, resetModelLoad, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
-import { executorActivity, executorEvidence, executorInstructions, stepHandlers, switchExecutorModel, type StepCall } from "./executor.ts";
+import { executorActivity, executorEvidence, executorInstructions, stepHandlers, stepTool, switchExecutorModel, type StepCall } from "./executor.ts";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 
 // The executor runs on a faux model that hangs until it is aborted, so a test steers the plan through the executor's orchestrator_step handler.
@@ -23,7 +23,7 @@ const hangFor = (hung: { started: number; aborted: number }) => (_c: unknown, op
 const until = async (done: () => boolean) => { for (let i = 0; i < 500 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 10)); assert.ok(done(), "timed out waiting"); };
 /** What the executor reports through its orchestrator_step tool: the handler the orchestrator installs. */
 const step = (call: StepCall) => {
-  const [handler] = stepHandlers.values();
+  const handler = [...stepHandlers.values()].find((held) => held);
   if (!handler) throw new Error("no executor is running");
   return handler(call);
 };
@@ -1725,4 +1725,98 @@ test("with the active preset's hard models out of quota the orchestrator's execu
     const now = Date.now.bind(Date);
     t.mock.method(Date, "now", () => now() + 3 * 3_600_000);
   assert.equal((await record()).details.setup.model, "openai/gpt-5");
+});
+
+/** An executor whose run records step one only once `release` is called, then waits. */
+function gatedStep(h: Awaited<ReturnType<typeof orchestratorHarness>>) {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; }), asked = { count: 0 };
+  h.faux.setResponses([async () => { asked.count++; await gate; return fauxAssistantMessage(fauxToolCall("orchestrator_step", { action: "complete_step", stepId: "one", evidence: "ran it" }), { stopReason: "toolUse" }); }, h.hang, h.hang] as never);
+  return { release, asked };
+}
+/** The results the step tool gave, parks included, as the harness got them. */
+function stepResults(t: import("node:test").TestContext) {
+  const results: any[] = [], execute = (stepTool as any).execute;
+  t.mock.method(stepTool as any, "execute", async (...args: unknown[]) => { const result = await execute(...args); results.push(result); return result; });
+  return results;
+}
+const recorded = (h: { state: { sent: { content: string }[] } }) => h.state.sent.filter((message) => /^Step one done/.test(message.content)).length;
+const twoSteps = (h: Awaited<ReturnType<typeof orchestratorHarness>>, ctx: unknown) => h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }, { id: "two", task: "then" }] }, undefined, undefined, ctx);
+
+test("a step called between a reload's shutdown and the next session start waits for the next instance and is applied once", async (t) => {
+  const results = stepResults(t);
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    const { release, asked } = gatedStep(h);
+    await twoSteps(h, h.ctx);
+    await until(() => asked.count === 1);
+    await h.shutdown("reload");
+    release();
+    await until(() => results.length > 0);
+    assert.equal(results[0].kind, "sleep", "the call parks instead of failing");
+    assert.equal(recorded(h), 0, "the old instance's handler is not called");
+    await h.start();
+    await until(() => h.hung.started === 1);
+    assert.equal(recorded(h), 1);
+    assert.equal(results.filter((result) => !result.kind).length, 1);
+    await h.run("status");
+    assert.match(h.state.notes.at(-1)!, /EXECUTE · approved/);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("a step called after a reload that caught the executor's admission does not reach the old instance's handler", async (t) => {
+  const results = stepResults(t);
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    const { release, asked } = gatedStep(h);
+    await h.run("on");
+    const runtime = await getDurableRuntime(h.ctx, "pi-orchestrator"), create = runtime.harness.createConversation.bind(runtime.harness);
+    (runtime.harness as any).createConversation = async (...args: Parameters<typeof create>) => {
+      const conversation = await create(...args), commit = conversation.commit.bind(conversation);
+      (conversation as any).commit = async (...change: Parameters<typeof commit>) => {
+        const admitted = await commit(...change);
+        await h.shutdown("reload");
+        return admitted;
+      };
+      return conversation;
+    };
+    await twoSteps(h, h.ctx);
+    await until(() => asked.count === 1);
+    release();
+    await until(() => results.length > 0);
+    assert.equal(results[0].kind, "sleep");
+    await h.start();
+    await until(() => h.hung.started === 1);
+    assert.equal(recorded(h), 1);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("a step parked by a reload that never comes back is stored through the close and applied once when the orchestrator loads again", async (t) => {
+  const results = stepResults(t);
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const ctx = h.make("parked-step", AGENT_DIR);
+  try {
+    const { release, asked } = gatedStep(h);
+    await h.start(ctx);
+    await twoSteps(h, ctx);
+    await until(() => asked.count === 1);
+    const runtime = await getDurableRuntime(ctx, "pi-orchestrator");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await h.shutdown("reload", ctx);
+    release();
+    // Under mocked timers: polled without one.
+    for (const end = Date.now() + 5000; !results.length && Date.now() < end;) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(results[0]?.kind, "sleep");
+    t.mock.timers.tick(RELOAD_GRACE_MS);
+    t.mock.timers.reset();
+    await until(() => !isOpen(ctx, "pi-orchestrator", runtime));
+    assert.equal(recorded(h), 0);
+    h.state.notes.length = 0;
+    await h.start(ctx);
+    await h.modeOn(ctx);
+    await until(() => h.hung.started === 1);
+    assert.equal(recorded(h), 1);
+    assert.equal(results.filter((result) => !result.kind).length, 1);
+    assert.ok(h.state.notes.some((note) => /stopped.*running again/.test(note)));
+  } finally { t.mock.timers.reset(); await h.run("off", ctx); await h.shutdown("quit", ctx); await h.close(); }
 });

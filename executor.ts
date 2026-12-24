@@ -43,11 +43,20 @@ export type StepHandler = (call: StepCall) => Promise<string>;
  * The executor conversations' step handlers, keyed by conversation: a call is answered only by the handler of the conversation it comes from.
  * On globalThis because a runtime kept across /reload keeps the tool of the module that created it, which must find the handler of the module that is live now.
  */
-export const stepHandlers = processState("pi-orchestrator.steps", () => new Map<number, StepHandler>());
+export const stepHandlers = processState("pi-orchestrator.steps", () => new Map<number, StepHandler | null>());
 export function setStepHandler(conversationId: number, handler: StepHandler | undefined) {
   if (handler) stepHandlers.set(conversationId, handler);
   else stepHandlers.delete(conversationId);
 }
+/** Takes back an instance's handlers as it shuts down. On a /reload each leaves null: its calls wait for the next instance. */
+export function dropStepHandlers(handler: StepHandler, reload: boolean) {
+  for (const [conversationId, held] of stepHandlers) {
+    if (held !== handler) continue;
+    if (reload) stepHandlers.set(conversationId, null);
+    else stepHandlers.delete(conversationId);
+  }
+}
+const STEP_RETRY_MS = 1000;
 export const stepTool = defineTool({
   name: "orchestrator_step",
   executionMode: "sequential",
@@ -61,6 +70,9 @@ export const stepTool = defineTool({
   structuredOutputSchema: Type.Object({ result: Type.String() }),
   async execute(args, api) {
     const handler = stepHandlers.get(api.conversationId);
+    // A parked call holds no process, so a reload that never comes back closes the runtime with it stored; a woken one
+    // parks again until an instance registers, or the executor is aborted.
+    if (handler === null || (!handler && api.checkpoint)) return { kind: "sleep" as const, until: api.now() + STEP_RETRY_MS, checkpoint: {} };
     if (!handler) throw new Error("The orchestrator is not running in this Pi process");
     const result = await handler(args as StepCall);
     return { output: [{ type: "text", text: result }], structuredOutput: { result } };

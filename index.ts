@@ -39,6 +39,7 @@ import {
   switchExecutorModel,
   closeRuntime,
   guardRuntime,
+  dropStepHandlers,
   executorEntry,
   executorEvidence,
   executorLog,
@@ -929,7 +930,7 @@ export default function (pi: ExtensionAPI) {
     reviewNotes = undefined; goalMode.reset(ctx); generation++;
     reloadedSession = event.reason === "reload" ? ctx.sessionManager.getSessionId() : undefined;
     resetActivity(); watchCancel.cancel(); watching.clear();
-    if (plan?.executor) setStepHandler(plan.executor.conversationId, undefined);
+    dropStepHandlers(onStep, event.reason === "reload");
     current = undefined;
     if (runtime) await flushDurableUsage(runtime, pi, "executor").catch(() => {});
     if (reloadedSession) {
