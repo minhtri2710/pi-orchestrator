@@ -231,16 +231,16 @@ export default function (pi: ExtensionAPI) {
    * plan in memory may be ahead of what its own save has yet to write.
    */
   async function recordRun(tx: Tx, owner: Plan, conversationId: number, changes: { submissionId: number; model?: string; attemptedModels?: string[] }) {
-    const state = await tx.doc(OrchestratorState);
-    holdExecutor(owner, conversationId);
-    const executor = state.plan!.executor!;
+    const executor = (await tx.doc(OrchestratorState)).plan?.executor;
+    // Stored too: an instance a /reload replaced still holds its own, older plan.
+    holdExecutor(owner, conversationId, executor);
     Object.assign(executor, changes);
     delete executor.asking;
   }
 
   /** Thrown inside the commit that admits a run, it rolls the admission back: off or a replan has taken the executor. */
-  function holdExecutor(owner: Plan, conversationId: number) {
-    if (owner.executor?.conversationId !== conversationId) throw new Error("The executor was stopped meanwhile, so it does not carry on. " + situation());
+  function holdExecutor(owner: Plan, conversationId: number, stored = owner.executor): asserts stored {
+    if (owner.executor?.conversationId !== conversationId || stored?.conversationId !== conversationId) throw new Error("The executor was stopped meanwhile, so it does not carry on. " + situation());
   }
 
   /** Follows the executor's current run: one that ends before the plan is done gives the plan back to the planner. */

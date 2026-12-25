@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { defineDoc } from "@earendil-works/pi-durable";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { closeDurableRuntime, getDurableRuntime, isOpen } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -2546,3 +2548,49 @@ for (const sender of ["a resume", "a message"] as const) for (const stopper of [
       assert.equal(await liveRuns(t.next), 0);
     } finally { await t.done(); }
   });
+
+test("a model switch held over a /reload is not admitted once a newer executor is stored", async () => {
+  const unregister = registerLevelsProvider(() => ({ hard: [{ model: "b/run" }, { model: "b/alt" }] }));
+  const never = gated(), held = gated(), admit = gated();
+  let calls = 0, holding = false;
+  const t = await twoStarts("switch-over-reload", async () => {
+    if (++calls === 1) return quotaError();
+    await never.gate;
+    return fauxAssistantMessage("late");
+  });
+  try {
+    const runtime = await getDurableRuntime(t.ctx, "pi-orchestrator"), find = runtime.harness.conversation.bind(runtime.harness);
+    let admitted: Promise<unknown> | undefined;
+    (runtime.harness as any).conversation = async (...args: Parameters<typeof find>) => {
+      const conversation = (await find(...args))!, commit = conversation.commit.bind(conversation);
+      (conversation as any).commit = async (...change: Parameters<typeof commit>) => {
+        if (holding) return commit(...change);
+        holding = true;
+        held.release();
+        await admit.gate;
+        return (admitted = commit(...change));
+      };
+      return conversation;
+    };
+    await t.h.plan(t.ctx);
+    await held.gate;
+    await t.h.shutdown("reload", t.ctx);
+    await t.reopen();
+    // The instance that took over stops that executor and starts a new one, while the old switch is still to be committed.
+    await t.h.run("off", t.next);
+    await t.h.run("on", t.next);
+    await t.h.tools.orchestrator_plan.execute("t", { goal: "newer", steps: [{ id: "new", task: "do" }] }, undefined, undefined, t.next);
+    await until(() => calls === 2);
+    // Read from the store: the status shows the plan in memory.
+    const State = defineDoc<Record<string, JsonValue>>({ kind: "orchestrator.state", version: 1, scope: "session", initial: () => ({}), checkpointWhen: () => false });
+    const stored = async () => structuredClone((await runtime.harness.snapshot(State, BACKGROUND_CONTEXT))!.plan);
+    const before = await stored(), runs = await liveRuns(t.next);
+    admit.release();
+    await until(() => admitted !== undefined);
+    await assert.rejects(admitted!, /stopped meanwhile, so it does not carry on/);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.deepEqual(await stored(), before);
+    assert.equal(await liveRuns(t.next), runs, "only the new executor's run");
+    assert.equal(calls, 2, "the old executor is not asked again");
+  } finally { unregister(); await t.done(); }
+});
