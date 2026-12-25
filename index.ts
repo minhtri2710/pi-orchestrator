@@ -233,14 +233,15 @@ export default function (pi: ExtensionAPI) {
   async function recordRun(tx: Tx, owner: Plan, conversationId: number, changes: { submissionId: number; model?: string; attemptedModels?: string[] }) {
     const executor = (await tx.doc(OrchestratorState)).plan?.executor;
     // Stored too: an instance a /reload replaced still holds its own, older plan.
-    holdExecutor(owner, conversationId, executor);
+    holdExecutor(conversationId, owner.executor);
+    holdExecutor(conversationId, executor);
     Object.assign(executor, changes);
     delete executor.asking;
   }
 
   /** Thrown inside the commit that admits a run, it rolls the admission back: off or a replan has taken the executor. */
-  function holdExecutor(owner: Plan, conversationId: number, stored = owner.executor): asserts stored {
-    if (owner.executor?.conversationId !== conversationId || stored?.conversationId !== conversationId) throw new Error("The executor was stopped meanwhile, so it does not carry on. " + situation());
+  function holdExecutor(conversationId: number, executor: Plan["executor"]): asserts executor {
+    if (executor?.conversationId !== conversationId) throw new Error("The executor was stopped meanwhile, so it does not carry on. " + situation());
   }
 
   /** Follows the executor's current run: one that ends before the plan is done gives the plan back to the planner. */
@@ -749,7 +750,7 @@ export default function (pi: ExtensionAPI) {
             // The whole plan: the stored one is still in review.
             async (tx, submissionId) => {
               const state = await tx.doc(OrchestratorState);
-              holdExecutor(owner, conversationId);
+              holdExecutor(conversationId, owner.executor);
               state.plan = { ...owner, executor: { ...owner.executor!, submissionId } };
             });
         } catch (error) {
@@ -757,7 +758,7 @@ export default function (pi: ExtensionAPI) {
           if (owner.executor?.conversationId === conversationId) { owner.phase = "review"; executionApproved = false; reconcileMode(); }
           throw error;
         }
-        holdExecutor(owner, conversationId);
+        holdExecutor(conversationId, owner.executor);
         try { await settle(ctx); } finally { watchExecutor(ctx); }
         return { content: [{ type: "text", text: `${planText(owner)}\n\nThe executor carries on; its steps appear in the checklist. Do not execute the plan yourself.` }], details: structuredClone(owner) };
       }
@@ -797,7 +798,7 @@ export default function (pi: ExtensionAPI) {
       syncRuntimeModels(host, ctx.modelRegistry);
       const { conversationId } = owner.executor;
       owner.executor.submissionId = await sendToExecutor(host, owner.executor, `Message from the planner:\n${params.text}`, (tx, submissionId) => recordRun(tx, owner, conversationId, { submissionId }));
-      holdExecutor(owner, conversationId);
+      holdExecutor(conversationId, owner.executor);
       delete owner.executor.asking;
       try { await saveState(); } finally { syncActivity(ctx); watchExecutor(ctx); }
       return { content: [{ type: "text", text: "Sent. The executor carries on; its steps appear in the checklist." }], details: structuredClone(owner) };

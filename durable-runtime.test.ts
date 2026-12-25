@@ -2594,3 +2594,25 @@ test("a model switch held over a /reload is not admitted once a newer executor i
     assert.equal(calls, 2, "the old executor is not asked again");
   } finally { unregister(); await t.done(); }
 });
+
+for (const [what, change] of [["gone", () => null], ["without an executor", (plan: any) => ({ ...plan, executor: undefined })]] as const)
+  test(`a message whose stored plan is ${what} during its commit is refused with the plain error`, async () => {
+    const never = gated();
+    let calls = 0;
+    const t = await twoStarts(`stored-${what}`.replaceAll(" ", "-"), async () => { calls++; await never.gate; return fauxAssistantMessage("late"); });
+    try {
+      await t.h.plan(t.ctx);
+      await until(() => calls === 1);
+      const runtime = await getDurableRuntime(t.ctx, "pi-orchestrator");
+      const State = defineDoc<Record<string, JsonValue>>({ kind: "orchestrator.state", version: 1, scope: "session", initial: () => ({}), checkpointWhen: () => false });
+      // Only the store changes: the plan in memory keeps its executor.
+      const seen = await duringExecutorCommit(t.ctx, () => runtime.harness.commit(async (tx) => {
+        const state = await tx.doc(State);
+        state.plan = JSON.parse(JSON.stringify(change(JSON.parse(JSON.stringify(state.plan)))));
+      }, BACKGROUND_CONTEXT));
+      const runs = await liveRuns(t.ctx);
+      await assert.rejects(t.h.tools.orchestrator_message.execute("t", { text: "more" }, undefined, undefined, t.ctx), /^Error: The executor was stopped meanwhile, so it does not carry on\./);
+      assert.ok(seen.hit);
+      assert.equal(await liveRuns(t.ctx), runs);
+    } finally { await t.done(); }
+  });
