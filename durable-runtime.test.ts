@@ -2340,3 +2340,85 @@ for (const how of ["an answer to its question", "a resume"] as const)
       assert.match(reviews(t.h)[1]!.content, /done: last answer/);
     } finally { await t.done(); }
   });
+
+test("a message committed while the watcher's review is unsaved leaves a reopened plan that follows the new run", async () => {
+  const first = gated(), second = gated();
+  const t = await twoStarts("message-race", async (_model, call) => {
+    await (call === 1 ? first.gate : second.gate);
+    return fauxAssistantMessage(call === 1 ? "first answer" : "second answer");
+  });
+  try {
+    await t.h.plan(t.ctx);
+    const runtime = await getDurableRuntime(t.ctx, "pi-orchestrator");
+    const watcherSaving = gated(), sent = gated(), find = runtime.harness.conversation.bind(runtime.harness), commit = runtime.harness.commit.bind(runtime.harness);
+    (runtime.harness as any).conversation = async (...args: Parameters<typeof find>) => {
+      const conversation = (await find(...args))!, admit = conversation.commit.bind(conversation);
+      (conversation as any).commit = async (...change: Parameters<typeof admit>) => {
+        await watcherSaving.gate;
+        const admitted = await admit(...change);
+        sent.release();
+        return admitted;
+      };
+      return conversation;
+    };
+    let quit: Promise<void> | undefined;
+    // Every save from the watcher's on waits for the quit, so none of them is written.
+    (runtime.harness as any).commit = async (...change: Parameters<typeof commit>) => {
+      watcherSaving.release();
+      await sent.gate;
+      await (quit ??= end(t.h, "quit", t.ctx));
+      return commit(...change);
+    };
+    const message = t.h.tools.orchestrator_message.execute("t", { text: "also this" }, undefined, undefined, t.ctx).catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    first.release();
+    await message;
+    await quit;
+    await t.reopen();
+    second.release();
+    await until(() => reviews(t.h).length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(reviews(t.h).length, 1);
+    assert.match(reviews(t.h)[0]!.content, /done: second answer/);
+  } finally { await t.done(); }
+});
+
+test("the mode switched off while the watcher switches models stores nothing for the old executor, without an error", async () => {
+  const unregister = registerLevelsProvider(() => ({ hard: [{ model: "b/run" }, { model: "b/alt" }] }));
+  const t = await twoStarts("switch-off", async (model) => model === "run" ? quotaError() : new Promise<never>(() => {}));
+  try {
+    const runtime = await getDurableRuntime(t.ctx, "pi-orchestrator"), find = runtime.harness.conversation.bind(runtime.harness);
+    let off = false;
+    (runtime.harness as any).conversation = async (...args: Parameters<typeof find>) => {
+      const conversation = (await find(...args))!, commit = conversation.commit.bind(conversation);
+      (conversation as any).commit = async (...change: Parameters<typeof commit>) => {
+        if (!off) { off = true; await t.h.run("off", t.ctx); }
+        return commit(...change);
+      };
+      return conversation;
+    };
+    await t.h.plan(t.ctx);
+    await until(() => off);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(t.h.state.statuses["pi-orchestrator"], undefined);
+  } finally { unregister(); await t.done(); }
+});
+
+test("a run that starts or settles after the shutdown sends nothing for the closed session", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const ctx = h.make("closed-runs", AGENT_DIR), next = h.make("closed-runs", AGENT_DIR);
+  try {
+    await h.start(ctx);
+    const release = await launched(h, finishStep, ctx);
+    h.state.idle = false;
+    release();
+    await until(() => /1 waiting/.test(h.state.statuses["pi-orchestrator"] ?? ""));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await end(h, "quit", ctx);
+    h.state.idle = true;
+    await h.handlers.agent_start({}, ctx);
+    await h.handlers.agent_settled({ aborted: false }, ctx);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(reviews(h).length, 0);
+  } finally { await h.start(next); await h.run("off", next); await h.shutdown("quit", next); await h.close(); }
+});

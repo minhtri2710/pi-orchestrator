@@ -226,10 +226,16 @@ export default function (pi: ExtensionAPI) {
   /** Sends the user's review notes: they steer a running turn before its next model call, and start one when the session is idle. */
   const reviewMessage = (title: string, content: string) => pi.sendMessage({ customType: "pi-orchestrator", details: { title }, content, display: true }, { deliverAs: "steer", triggerTurn: true });
 
-  /** Saves, in the commit that admits it, that the plan follows run `submissionId` of its executor. */
-  async function recordRun(tx: Tx, owner: Plan, submissionId: number, changes: { model?: string; attemptedModels?: string[] } = {}) {
-    const { asking: _answered, ...executor } = owner.executor!;
-    (await tx.doc(OrchestratorState)).plan = { ...owner, executor: { ...executor, ...changes, submissionId } };
+  /**
+   * Saves, in the commit that admits it, that the plan follows a new run of its executor. Only the executor's fields: the
+   * plan in memory may be ahead of what its own save has yet to write.
+   */
+  async function recordRun(tx: Tx, conversationId: number, changes: { submissionId: number; model?: string; attemptedModels?: string[] }) {
+    const executor = (await tx.doc(OrchestratorState)).plan?.executor;
+    // Off or a replan, saved meanwhile, leaves no executor to record it for.
+    if (executor?.conversationId !== conversationId) return;
+    Object.assign(executor, changes);
+    delete executor.asking;
   }
 
   /** Follows the executor's current run: one that ends before the plan is done gives the plan back to the planner. */
@@ -255,7 +261,7 @@ export default function (pi: ExtensionAPI) {
         syncRuntimeModels(host, ctx.modelRegistry);
         const switched = await switchExecutorModel(host, ref, ctx.modelRegistry, executor.attemptedModels ?? [], outcome.detail,
           // A shutdown meanwhile still records it: the next load follows this run.
-          async (tx, submissionId, next, attempted) => { if (plan === owner && owner.executor === executor && executionApproved) await recordRun(tx, owner, submissionId, { model: next.spec, attemptedModels: attempted }); });
+          (tx, submissionId, next, attempted) => recordRun(tx, ref.conversationId, { submissionId, model: next.spec, attemptedModels: attempted }));
         if (stale()) return;
         if (switched && "busy" in switched) return;
         if (switched) executor.attemptedModels = switched.attempted;
@@ -590,8 +596,8 @@ export default function (pi: ExtensionAPI) {
   // messages: the next turn tells the phase again, with a checkpoint of the plan built from its state at that moment.
   pi.on("session_compact", () => { announced = undefined; });
   pi.on("session_tree", async (_event, ctx) => { announced = undefined; goalMode.leaveBranch(ctx); await delivery.deliver(ctx); });
-  pi.on("agent_start", () => { delivery.started(); });
-  pi.on("agent_settled", async (event, ctx) => { delivery.settled(event.aborted); await delivery.deliver(ctx); });
+  pi.on("agent_start", async (_event, ctx) => { delivery.started(); if (!delivery.closed()) await delivery.deliver(ctx); });
+  pi.on("agent_settled", (event, ctx) => { delivery.settled(ctx, event.aborted); });
   pi.on("model_select", () => { announced = undefined; });
   registerRenderers(pi);
   pi.registerTool({
@@ -732,7 +738,8 @@ export default function (pi: ExtensionAPI) {
             runtime,
             owner.executor,
             `The planner reviewed your work and sends you back to it. Step ${owner.steps.find((step) => step.status === "running")?.id} is running.\nPlanner's note: ${params.evidence}`,
-            (tx, submissionId) => recordRun(tx, owner, submissionId));
+            // The whole plan: the stored one is still in review.
+            async (tx, submissionId) => { (await tx.doc(OrchestratorState)).plan = { ...owner, executor: { ...owner.executor!, submissionId } }; });
         } catch (error) { owner.phase = "review"; executionApproved = false; reconcileMode(); throw error; }
         try { await settle(ctx); } finally { watchExecutor(ctx); }
         return { content: [{ type: "text", text: `${planText(owner)}\n\nThe executor carries on; its steps appear in the checklist. Do not execute the plan yourself.` }], details: structuredClone(owner) };
@@ -771,7 +778,8 @@ export default function (pi: ExtensionAPI) {
       const owner = plan, host = runtime;
       if (!owner || !enabled || !executionApproved || !owner.executor || !host) throw new Error("No executor is running, so the message was not sent. " + situation());
       syncRuntimeModels(host, ctx.modelRegistry);
-      owner.executor.submissionId = await sendToExecutor(host, owner.executor, `Message from the planner:\n${params.text}`, (tx, submissionId) => recordRun(tx, owner, submissionId));
+      const { conversationId } = owner.executor;
+      owner.executor.submissionId = await sendToExecutor(host, owner.executor, `Message from the planner:\n${params.text}`, (tx, submissionId) => recordRun(tx, conversationId, { submissionId }));
       delete owner.executor.asking;
       try { await saveState(); } finally { syncActivity(ctx); watchExecutor(ctx); }
       return { content: [{ type: "text", text: "Sent. The executor carries on; its steps appear in the checklist." }], details: structuredClone(owner) };

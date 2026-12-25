@@ -7,8 +7,9 @@ export type Pending = { id: string; kind: "review" | "question" | "replan"; plan
 /** How often a message on its branch is tried again while the session is busy outside a run: a cancelled /tree sends no event. */
 const POLL_MS = 1000;
 /**
- * The messages handed to Pi, per session, that may still sit in its in-memory queue: the value says whether a run that
- * settles without an abort has drained them by then. Process-wide, as the queue outlives a /reload.
+ * The messages handed to Pi, per session, that it may not have recorded yet: true for one that went into a run, whose
+ * queue an abort may drop; false for one Pi put off to a run of its own, which nothing drops. Process-wide, as both
+ * outlive a /reload.
  */
 const handed = processState("pi-orchestrator.handed", () => new Map<string, Map<string, boolean>>());
 
@@ -18,6 +19,10 @@ export function createDelivery(pi: ExtensionAPI, host: { current: (entry: Pendin
   const told = new Set<Pending>();
   const stop = () => { clearTimeout(timer); timer = undefined; };
   let queued = new Map<string, boolean>();
+  const retry = (ctx: ExtensionContext, ms: number) => {
+    timer = setTimeout(() => void deliver(ctx).catch((error) => { if (!closed) host.fail(ctx, error); }), ms);
+    timer.unref?.();
+  };
   /** A message is delivered once the session holds it: a send is no proof. */
   const held = (ctx: ExtensionContext) => new Set(ctx.sessionManager.getEntries().map((entry) => entry.type === "custom_message" ? (entry.details as { delivery?: string } | undefined)?.delivery : undefined));
 
@@ -36,13 +41,13 @@ export function createDelivery(pi: ExtensionAPI, host: { current: (entry: Pendin
         }
         if (!inRun && !ctx.isIdle()) { busy = true; continue; }
         pi.sendMessage({ customType: "pi-orchestrator", details: { title: entry.title, delivery: entry.id }, content: entry.content, display: true }, { deliverAs: "steer", triggerTurn: true });
-        // Idle while a run settles: Pi then defers the message to a run of its own, so this one has not drained it.
-        queued.set(entry.id, inRun && !ctx.isIdle());
+        // Still idle after the send: Pi is settling a run and has put the message off.
+        queued.set(entry.id, !ctx.isIdle());
       } else waiting = waiting.filter((other) => other !== entry);
     }
     const now = held(ctx);
     waiting = waiting.filter((entry) => !now.has(entry.id));
-    if (busy && !closed) { timer = setTimeout(() => void deliver(ctx).catch((error) => { if (!closed) host.fail(ctx, error); }), POLL_MS); timer.unref?.(); }
+    if (busy && !closed) retry(ctx, POLL_MS);
     host.changed(ctx);
     if (waiting.length < before) await host.save();
   }
@@ -56,10 +61,17 @@ export function createDelivery(pi: ExtensionAPI, host: { current: (entry: Pendin
     list: () => waiting,
     /** Those not yet handed to Pi. */
     unsent: () => waiting.filter((entry) => !queued.has(entry.id)),
-    /** A run drains what was queued before it, and what is queued during it. */
-    started: () => { inRun = true; for (const id of queued.keys()) queued.set(id, true); },
-    /** An abort may keep the queue or drop it, so only a run that ends without one proves a drained message dropped. */
-    settled: (aborted: boolean) => { inRun = false; if (!aborted) for (const [id, drained] of queued) if (drained) queued.delete(id); },
+    started: () => { inRun = true; },
+    /**
+     * An abort may keep the queue or drop it, so only a run that ends without one proves a message still missing dropped.
+     * What waits is looked at just after the settling: a send during it would be put off behind other extensions' runs.
+     */
+    settled: (ctx: ExtensionContext, aborted: boolean) => {
+      inRun = false;
+      if (!aborted) for (const [id, ran] of queued) if (ran) queued.delete(id);
+      if (!closed && waiting.length) { stop(); retry(ctx, 0); }
+    },
+    closed: () => closed,
     /** Only a /reload keeps the queue of the session it follows. */
     open: (sessionId: string, reload: boolean) => {
       stop(); waiting = []; inRun = false; closed = false;

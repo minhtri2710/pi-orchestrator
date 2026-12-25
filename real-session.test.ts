@@ -4,7 +4,7 @@ import { mkdtemp, mkdir } from "node:fs/promises";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import orchestrator from "./index.ts";
@@ -33,8 +33,11 @@ const respond = (_context: unknown, options: { signal?: AbortSignal } | undefine
 };
 faux.setResponses(Array(500).fill(respond) as never);
 
+/** Sessions not yet quit: a failed test must not leave one holding the process open. */
+const live = new Set<() => Promise<void>>();
+afterEach(async () => { for (const quit of [...live]) await quit(); });
 /** Runs as the session settles, before the orchestrator hears of it. */
-let settling: (() => Promise<unknown>) | undefined;
+let settling: ((followUp: () => void) => Promise<unknown>) | undefined;
 
 async function open(file?: string) {
   const cwd = await mkdtemp(join(AGENT, "cwd-")), dir = join(cwd, "sessions");
@@ -43,7 +46,12 @@ async function open(file?: string) {
   let tool: { execute: (...args: unknown[]) => Promise<unknown> }, context: ExtensionContext;
   const resourceLoader = new DefaultResourceLoader({ cwd, agentDir: AGENT, settingsManager, noExtensions: true, noSkills: true, extensionFactories: [(pi: ExtensionAPI) => {
     pi.on("session_start", (_event, ctx) => { context = ctx; });
-    pi.on("agent_settled", async () => { const act = settling; settling = undefined; await act?.(); });
+    // Registered before the orchestrator, so it stands for another extension that hears of the settling first.
+    pi.on("agent_settled", async () => {
+      const act = settling;
+      settling = undefined;
+      await act?.(() => pi.sendMessage({ customType: "other", content: "follow up", display: true }, { deliverAs: "followUp", triggerTurn: true }));
+    });
     orchestrator(new Proxy(pi, { get: (target, key) => key === "registerTool" ? (value: any) => { if (value.name === "orchestrator_plan") tool = value; target.registerTool(value); } : (target as any)[key] }));
   }] });
   await resourceLoader.reload();
@@ -52,16 +60,22 @@ async function open(file?: string) {
   await modelRuntime.refresh({ allowNetwork: false });
   const sessionManager = file ? SessionManager.open(file, dirname(file)) : SessionManager.create(cwd, dir);
   const { session } = await createAgentSession({ cwd, agentDir: AGENT, modelRuntime, model: faux.getModel("a")!, thinkingLevel: "off", resourceLoader, sessionManager, settingsManager, noTools: "all" });
-  await session.bindExtensions({});
+  const errors: string[] = [];
+  await session.bindExtensions({ onError: (error) => { errors.push(String(error.error)); } });
   if (!file) await session.prompt("hello");
+  const quit = async () => { live.delete(quit); await session.abort(); await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); session.dispose(); };
+  live.add(quit);
   return {
     session,
+    errors,
+    /** The titles of the orchestrator's messages the session holds, in order, without a plan's progress. */
+    titles: () => sessionManager.getEntries().flatMap((entry) => entry.type === "custom_message" && entry.customType === "pi-orchestrator" ? [String((entry.details as { title?: string }).title).split(" · ")[0]] : []),
     file: sessionManager.getSessionFile()!,
     /** The plan reviews the session holds. */
     reviews: () => sessionManager.getEntries().filter((entry) => entry.type === "custom_message" && String(entry.content).startsWith("[plan review]")).length,
     plan: () => tool.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }] }, undefined, undefined, context),
     /** What quitting Pi does. */
-    async quit() { await session.abort(); await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); session.dispose(); }
+    quit
   };
 }
 
@@ -170,4 +184,70 @@ test("a review made as the session settles is sent once", async () => {
   await sleep(300);
   assert.equal(pi.reviews(), 1);
   await pi.quit();
+});
+
+/** The session's runs are over, deferred ones included, and nothing more is on its way. */
+async function quiet(pi: Awaited<ReturnType<typeof open>>) {
+  await until(() => pi.reviews() > 0);
+  await sleep(500);
+  await pi.session.waitForIdle();
+}
+/** A review that Esc dropped from Pi's queue. */
+async function droppedReview() {
+  const { pi, turn } = await queuedReview();
+  pi.session.clearQueue();
+  await pi.session.abort();
+  await turn;
+  return pi;
+}
+
+test("a dropped review comes back once while goal mode runs audit after audit", async () => {
+  const pi = await droppedReview();
+  await pi.session.prompt("/goal ship it");
+  await quiet(pi);
+  assert.equal(pi.reviews(), 1);
+  assert.ok(pi.titles().indexOf("Plan review") < pi.titles().indexOf("Goal audit 3/20"), "not held back until goal mode gives up");
+  await pi.quit();
+});
+
+test("a dropped review comes back once when another extension follows up as the session settles", async () => {
+  const pi = await droppedReview();
+  settling = async (followUp) => followUp();
+  await pi.session.prompt("on");
+  await quiet(pi);
+  assert.equal(pi.reviews(), 1);
+  await pi.quit();
+});
+
+test("a review deferred behind another extension's message is sent once", async () => {
+  holding = false; release = undefined;
+  const pi = await open();
+  await pi.plan();
+  await until(() => [...stepHandlers.values()].some(Boolean));
+  const report = [...stepHandlers.values()].find(Boolean)!;
+  settling = async (followUp) => { followUp(); await report({ action: "complete_step", stepId: "one", evidence: "ran it" }); };
+  await pi.session.prompt("go");
+  await quiet(pi);
+  assert.equal(pi.reviews(), 1);
+  await pi.quit();
+});
+
+test("a turn that settles after the shutdown raises no error, and its review is not repeated", async () => {
+  const { pi, turn } = await queuedReview();
+  await pi.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+  release!();
+  await turn;
+  await pi.session.waitForIdle();
+  assert.deepEqual(pi.errors, []);
+  assert.equal(pi.reviews(), 1);
+  await pi.quit();
+  assert.equal(await reopened(pi.file), 1);
+});
+
+test("a quit before the look after a settling loses nothing", async () => {
+  const pi = await droppedReview();
+  await pi.session.prompt("on");
+  assert.equal(pi.reviews(), 0, "quitting before the timer fires");
+  await pi.quit();
+  assert.equal(await reopened(pi.file), 1);
 });
