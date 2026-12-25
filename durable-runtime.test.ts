@@ -44,7 +44,7 @@ const guardsStub = { version: 1, extensions: () => [], opened: () => {}, closed:
 function context(sessionId: string) {
   return {
     cwd: process.cwd(),
-    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "", getLeafId: () => null, getEntry: () => undefined, getBranch: () => [] },
+    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "", getEntries: () => [], getLeafId: () => null, getEntry: () => undefined, getBranch: () => [] },
     modelRegistry: { getAll: () => [], getProvider: () => undefined },
   } as any;
 }
@@ -81,7 +81,7 @@ async function orchestratorHarness(config?: Config, settings: object = {}) {
   };
   orchestrator(pi as any);
   const make = (sessionId = `memory-${crypto.randomUUID()}`, dir = "") => ({ cwd: process.cwd(), hasUI: true, isIdle: () => state.idle, mode: config?.enabled ? "tui" : undefined, get model() { return state.model; },
-    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => dir, getLeafId: () => state.branch.at(-1)!, getEntry: (id: string) => (state.known.has(id) ? {} : undefined), getBranch: () => state.branch.map((id) => ({ id })) },
+    sessionManager: { getSessionId: () => sessionId, getSessionDir: () => dir, getEntries: () => state.sent.map((message) => ({ type: "custom_message", details: message.details })), getLeafId: () => state.branch.at(-1)!, getEntry: (id: string) => (state.known.has(id) ? {} : undefined), getBranch: () => state.branch.map((id) => ({ id })) },
         modelRegistry: { getAll: () => faux.models, getProvider: () => undefined, hasConfiguredAuth: () => true, getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple, find: (provider: string, id: string) => models[`${provider}/${id}`] },
     ui: { custom: (factory: Function) => new Promise((resolve) => { const component = factory({ terminal: { rows: 40 }, requestRender: () => {} }, { fg: (_color: string, text: string) => text }, new KeybindingsManager(TUI_KEYBINDINGS), resolve); void Promise.resolve(state.pane?.(component, resolve)); }), notify: (text: string) => state.notes.push(text), confirm: () => state.confirm(), setStatus: (key: string, text?: string) => { state.statuses[key] = text; }, setWidget: (_key: string, widget: any) => { if (typeof widget !== "function") { state.widget = widget; return; } const paint = () => { state.widget = component.render(200); }; const component = widget({ requestRender: paint }, { fg: (_color: string, text: string) => text, bold: (text: string) => text }); paint(); } } }) as any;
   const ctx = make();

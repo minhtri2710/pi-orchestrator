@@ -71,6 +71,7 @@ import { isTransientModelError, reportModelFallback, resolveLevel } from "@minht
 import { gitDiff, openReviewPane, reviewNotesMessage } from "./pane.ts";
 import { createActivityWidget } from "./activity-widget.ts";
 import { createGoalMode } from "./goal-mode.ts";
+import { randomUUID } from "node:crypto";
 import { createDelivery, type Pending } from "./delivery.ts";
 import { onBranch } from "@minhtri2710/pi-durable-shared/on-branch";
 import { MessageSchema, PlanSchema, ReviewSchema, StepSchema } from "./tool-schemas.ts";
@@ -174,7 +175,7 @@ export default function (pi: ExtensionAPI) {
     }, BACKGROUND_CONTEXT);
   }
 
-  const { syncActivity, showFooter, resetActivity } = createActivityWidget(() => ({ enabled, executionApproved, plan, runtime, generation, waiting: delivery.list().length }));
+  const { syncActivity, showFooter, resetActivity } = createActivityWidget(() => ({ enabled, executionApproved, plan, runtime, generation, waiting: delivery.unsent().length }));
 
   /** Load errors go to the status line. */
   const reportError = (ctx: ExtensionContext, error: unknown) => ctx.ui.setStatus("pi-orchestrator", error instanceof Error ? error.message : String(error));
@@ -187,7 +188,7 @@ export default function (pi: ExtensionAPI) {
     changed: showFooter,
     fail: reportError
   });
-  const forPlanner = (kind: Pending["kind"], owner: Plan, title: string, content: string): Pending => ({ kind, planId: owner.id, anchor: owner.anchor ?? null, title, content });
+  const forPlanner = (kind: Pending["kind"], owner: Plan, title: string, content: string): Pending => ({ id: randomUUID(), kind, planId: owner.id, anchor: owner.anchor ?? null, title, content });
   const offBranch = (ctx: ExtensionContext) => plan !== undefined && !onBranch(ctx.sessionManager, plan.anchor ?? null);
   /** Why this branch cannot act on the plan: one that runs, or awaits review, was launched on another. */
   function heldElsewhere(ctx: ExtensionContext): string | undefined {
@@ -580,8 +581,8 @@ export default function (pi: ExtensionAPI) {
   // messages: the next turn tells the phase again, with a checkpoint of the plan built from its state at that moment.
   pi.on("session_compact", () => { announced = undefined; });
   pi.on("session_tree", async (_event, ctx) => { announced = undefined; goalMode.leaveBranch(ctx); await delivery.deliver(ctx); });
-  pi.on("agent_start", () => { delivery.running(true); });
-  pi.on("agent_settled", async (_event, ctx) => { delivery.running(false); await delivery.deliver(ctx); });
+  pi.on("agent_start", () => { delivery.started(); });
+  pi.on("agent_settled", async (event, ctx) => { delivery.settled(event.aborted); await delivery.deliver(ctx); });
   pi.on("model_select", () => { announced = undefined; });
   registerRenderers(pi);
   pi.registerTool({
@@ -835,7 +836,7 @@ export default function (pi: ExtensionAPI) {
         else if (plan?.direct && plan.approved) executor = " · direct";
         const label = plan ? `${plan.phase.toUpperCase()} · ${status}${executor}` : "";
         // Shown from any branch and left waiting: only the branch that launched the plan is handed it.
-        const held = delivery.list().map((entry) => `${entry.title}\n${entry.content}`).join("\n\n");        // The TUI draws the plan as markdown in the transcript; other modes get the plain checklist.
+        const held = delivery.unsent().map((entry) => `${entry.title}\n${entry.content}`).join("\n\n");        // The TUI draws the plan as markdown in the transcript; other modes get the plain checklist.
         // Traces are an aid: a telemetry file that cannot be read is reported in place, not as a failed status.
         const traces = await durableTraces(ctx, "pi-orchestrator", 3).catch((error) => `unavailable: ${error instanceof Error ? error.message : String(error)}`);
         if (plan && ctx.mode === "tui") { pi.appendEntry("pi-orchestrator-status", { markdown: plain(`${statusMarkdown(plan, label)}${held ? `\n\n**Waiting for its branch**\n\n${held}` : ""}\n\n**Recent traces**\n\n\`\`\`\n${traces}\n\`\`\``) }); return; }
@@ -1000,9 +1001,9 @@ export default function (pi: ExtensionAPI) {
     clearTimeout(handoffs.get(sid));
     handoffs.delete(sid);
   };
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", (event, ctx) => {
     cancelHandoff(ctx);
-    reviewNotes = undefined; goalMode.reset(ctx); delivery.open();
+    reviewNotes = undefined; goalMode.reset(ctx); delivery.open(ctx.sessionManager.getSessionId(), event.reason === "reload");
     resetActivity(); announced = undefined; fresh = false; startupError = undefined;
     watchCancel.cancel(); watchCancel = withCancel(BACKGROUND_CONTEXT); current = ctx; loadConfig(ctx);
     const gen = ++generation;

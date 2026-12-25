@@ -147,7 +147,7 @@ A plan belongs to the session, and what it hands back belongs to the branch it w
 
 - On another branch, Pi is not told about the plan. While it runs or awaits review, Pi cannot record a new plan there, decide on it or use edit and write. `/orchestrator off` ends it.
 - A review, a question or a replan request made meanwhile waits and is saved with the session. You are told once, the status line counts it, and `/orchestrator status` shows it.
-- Back on the launch branch it is delivered once, which may start a turn by itself; if saving that fails and Pi restarts, you may see it again. If two branches both contain the launch, the one you are on first gets it.
+- Back on the launch branch it is delivered once, which may start a turn by itself. It counts as delivered when the session holds it, so one still queued in a turn when Pi quits comes again on reopening. One that Esc dropped from the queue comes after the next turn that ends normally. If two branches both contain the launch, the one you are on first gets it.
 - A step's progress note made while you are elsewhere is not sent; the plan and the review still show it.
 
 ## Closing and reopening Pi
