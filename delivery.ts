@@ -8,8 +8,8 @@ export type Pending = { id: string; kind: "review" | "question" | "replan"; plan
 const POLL_MS = 1000;
 /**
  * The messages handed to Pi, per session, that it may not have recorded yet: true for one that went into a run, whose
- * queue an abort may drop; false for one Pi put off to a run of its own, which nothing drops. Process-wide, as both
- * outlive a /reload.
+ * queue an abort may drop; false for one Pi put off to a run of its own, which no abort drops. Should Pi never start that
+ * run (another extension's put-off work threw first), it comes on reopening. Process-wide, as both outlive a /reload.
  */
 const handed = processState("pi-orchestrator.handed", () => new Map<string, Map<string, boolean>>());
 
@@ -61,6 +61,10 @@ export function createDelivery(pi: ExtensionAPI, host: { current: (entry: Pendin
     list: () => waiting,
     /** Those not yet handed to Pi. */
     unsent: () => waiting.filter((entry) => !queued.has(entry.id)),
+    /** Those Pi put off and has not recorded. */
+    putOff: (ctx: ExtensionContext) => { const recorded = held(ctx); return waiting.filter((entry) => queued.get(entry.id) === false && !recorded.has(entry.id)); },
+    /** What the status line counts: all but those in a running turn's queue. */
+    absent: () => waiting.filter((entry) => queued.get(entry.id) !== true),
     started: () => { inRun = true; },
     /**
      * An abort may keep the queue or drop it, so only a run that ends without one proves a message still missing dropped.

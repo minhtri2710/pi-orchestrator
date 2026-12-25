@@ -61,13 +61,17 @@ async function open(file?: string) {
   const sessionManager = file ? SessionManager.open(file, dirname(file)) : SessionManager.create(cwd, dir);
   const { session } = await createAgentSession({ cwd, agentDir: AGENT, modelRuntime, model: faux.getModel("a")!, thinkingLevel: "off", resourceLoader, sessionManager, settingsManager, noTools: "all" });
   const errors: string[] = [];
-  await session.bindExtensions({ onError: (error) => { errors.push(String(error.error)); } });
+  const statuses: Record<string, string | undefined> = {}, notes: string[] = [];
+  const uiContext = { setStatus: (key: string, text: string | undefined) => { statuses[key] = text; }, notify: (text: string) => { notes.push(text); }, setWidget: () => {} };
+  await session.bindExtensions({ uiContext: uiContext as never, onError: (error) => { errors.push(String(error.error)); } });
   if (!file) await session.prompt("hello");
   const quit = async () => { live.delete(quit); await session.abort(); await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); session.dispose(); };
   live.add(quit);
   return {
     session,
     errors,
+    statuses,
+    notes,
     /** The titles of the orchestrator's messages the session holds, in order, without a plan's progress. */
     titles: () => sessionManager.getEntries().flatMap((entry) => entry.type === "custom_message" && entry.customType === "pi-orchestrator" ? [String((entry.details as { title?: string }).title).split(" · ")[0]] : []),
     file: sessionManager.getSessionFile()!,
@@ -248,6 +252,29 @@ test("a quit before the look after a settling loses nothing", async () => {
   const pi = await droppedReview();
   await pi.session.prompt("on");
   assert.equal(pi.reviews(), 0, "quitting before the timer fires");
+  await pi.quit();
+  assert.equal(await reopened(pi.file), 1);
+});
+
+test("a message Pi put off and never ran is counted and shown, and comes on reopening", async () => {
+  holding = false; release = undefined;
+  const pi = await open();
+  await pi.plan();
+  await until(() => [...stepHandlers.values()].some(Boolean));
+  const report = [...stepHandlers.values()].find(Boolean)!;
+  // Another extension's put-off message, ahead of the review, fails to start: Pi then runs none of what it put off.
+  const start = pi.session.sendCustomMessage.bind(pi.session);
+  settling = async (followUp) => {
+    followUp();
+    await report({ action: "complete_step", stepId: "one", evidence: "ran it" });
+    pi.session.sendCustomMessage = async (message: any, options: any) => { if (message.customType === "other") throw new Error("boom"); return start(message, options); };
+  };
+  await pi.session.prompt("go").catch(() => {});
+  await sleep(500);
+  assert.equal(pi.reviews(), 0);
+  assert.match(pi.statuses["pi-orchestrator"] ?? "", /1 waiting/);
+  await pi.session.prompt("/orchestrator status");
+  assert.match(pi.notes.at(-1)!, /Not in the session yet:\n[\s\S]*\[plan review\]/);
   await pi.quit();
   assert.equal(await reopened(pi.file), 1);
 });

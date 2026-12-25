@@ -176,7 +176,7 @@ export default function (pi: ExtensionAPI) {
     }, BACKGROUND_CONTEXT);
   }
 
-  const { syncActivity, showFooter, resetActivity } = createActivityWidget(() => ({ enabled, executionApproved, plan, runtime, generation, waiting: delivery.unsent().length }));
+  const { syncActivity, showFooter, resetActivity } = createActivityWidget(() => ({ enabled, executionApproved, plan, runtime, generation, waiting: delivery.absent().length }));
 
   /** Load errors go to the status line. */
   const reportError = (ctx: ExtensionContext, error: unknown) => ctx.ui.setStatus("pi-orchestrator", error instanceof Error ? error.message : String(error));
@@ -230,12 +230,17 @@ export default function (pi: ExtensionAPI) {
    * Saves, in the commit that admits it, that the plan follows a new run of its executor. Only the executor's fields: the
    * plan in memory may be ahead of what its own save has yet to write.
    */
-  async function recordRun(tx: Tx, conversationId: number, changes: { submissionId: number; model?: string; attemptedModels?: string[] }) {
-    const executor = (await tx.doc(OrchestratorState)).plan?.executor;
-    // Off or a replan, saved meanwhile, leaves no executor to record it for.
-    if (executor?.conversationId !== conversationId) return;
+  async function recordRun(tx: Tx, owner: Plan, conversationId: number, changes: { submissionId: number; model?: string; attemptedModels?: string[] }) {
+    const state = await tx.doc(OrchestratorState);
+    holdExecutor(owner, conversationId);
+    const executor = state.plan!.executor!;
     Object.assign(executor, changes);
     delete executor.asking;
+  }
+
+  /** Thrown inside the commit that admits a run, it rolls the admission back: off or a replan has taken the executor. */
+  function holdExecutor(owner: Plan, conversationId: number) {
+    if (owner.executor?.conversationId !== conversationId) throw new Error("The executor was stopped meanwhile, so it does not carry on. " + situation());
   }
 
   /** Follows the executor's current run: one that ends before the plan is done gives the plan back to the planner. */
@@ -261,7 +266,9 @@ export default function (pi: ExtensionAPI) {
         syncRuntimeModels(host, ctx.modelRegistry);
         const switched = await switchExecutorModel(host, ref, ctx.modelRegistry, executor.attemptedModels ?? [], outcome.detail,
           // A shutdown meanwhile still records it: the next load follows this run.
-          (tx, submissionId, next, attempted) => recordRun(tx, ref.conversationId, { submissionId, model: next.spec, attemptedModels: attempted }));
+          (tx, submissionId, next, attempted) => recordRun(tx, owner, ref.conversationId, { submissionId, model: next.spec, attemptedModels: attempted }))
+          // Off or a replan took the executor meanwhile: nothing was switched, and there is nobody to tell.
+          .catch((error) => { if (stale()) return undefined; throw error; });
         if (stale()) return;
         if (switched && "busy" in switched) return;
         if (switched) executor.attemptedModels = switched.attempted;
@@ -733,14 +740,24 @@ export default function (pi: ExtensionAPI) {
         setStepHandler(owner.executor.conversationId, onStep);
         syncRuntimeModels(runtime, ctx.modelRegistry);
         executionApproved = true; reconcileMode();
+        const { conversationId } = owner.executor;
         try {
           owner.executor.submissionId = await sendToExecutor(
             runtime,
             owner.executor,
             `The planner reviewed your work and sends you back to it. Step ${owner.steps.find((step) => step.status === "running")?.id} is running.\nPlanner's note: ${params.evidence}`,
             // The whole plan: the stored one is still in review.
-            async (tx, submissionId) => { (await tx.doc(OrchestratorState)).plan = { ...owner, executor: { ...owner.executor!, submissionId } }; });
-        } catch (error) { owner.phase = "review"; executionApproved = false; reconcileMode(); throw error; }
+            async (tx, submissionId) => {
+              const state = await tx.doc(OrchestratorState);
+              holdExecutor(owner, conversationId);
+              state.plan = { ...owner, executor: { ...owner.executor!, submissionId } };
+            });
+        } catch (error) {
+          // A plan that lost its executor stays as off or the replan left it.
+          if (owner.executor?.conversationId === conversationId) { owner.phase = "review"; executionApproved = false; reconcileMode(); }
+          throw error;
+        }
+        holdExecutor(owner, conversationId);
         try { await settle(ctx); } finally { watchExecutor(ctx); }
         return { content: [{ type: "text", text: `${planText(owner)}\n\nThe executor carries on; its steps appear in the checklist. Do not execute the plan yourself.` }], details: structuredClone(owner) };
       }
@@ -779,7 +796,8 @@ export default function (pi: ExtensionAPI) {
       if (!owner || !enabled || !executionApproved || !owner.executor || !host) throw new Error("No executor is running, so the message was not sent. " + situation());
       syncRuntimeModels(host, ctx.modelRegistry);
       const { conversationId } = owner.executor;
-      owner.executor.submissionId = await sendToExecutor(host, owner.executor, `Message from the planner:\n${params.text}`, (tx, submissionId) => recordRun(tx, conversationId, { submissionId }));
+      owner.executor.submissionId = await sendToExecutor(host, owner.executor, `Message from the planner:\n${params.text}`, (tx, submissionId) => recordRun(tx, owner, conversationId, { submissionId }));
+      holdExecutor(owner, conversationId);
       delete owner.executor.asking;
       try { await saveState(); } finally { syncActivity(ctx); watchExecutor(ctx); }
       return { content: [{ type: "text", text: "Sent. The executor carries on; its steps appear in the checklist." }], details: structuredClone(owner) };
@@ -854,14 +872,16 @@ export default function (pi: ExtensionAPI) {
         else if (plan?.direct && plan.approved) executor = " · direct";
         const label = plan ? `${plan.phase.toUpperCase()} · ${status}${executor}` : "";
         // Shown from any branch and left waiting: only the branch that launched the plan is handed it.
-        const held = delivery.unsent().map((entry) => `${entry.title}\n${entry.content}`).join("\n\n");        // The TUI draws the plan as markdown in the transcript; other modes get the plain checklist.
+        const shownAs = (entries: readonly Pending[]) => entries.map((entry) => `${entry.title}\n${entry.content}`).join("\n\n");
+        const held = shownAs(delivery.unsent()), putOff = shownAs(delivery.putOff(ctx));
+        // The TUI draws the plan as markdown in the transcript; other modes get the plain checklist.
         // Traces are an aid: a telemetry file that cannot be read is reported in place, not as a failed status.
         const traces = await durableTraces(ctx, "pi-orchestrator", 3).catch((error) => `unavailable: ${error instanceof Error ? error.message : String(error)}`);
-        if (plan && ctx.mode === "tui") { pi.appendEntry("pi-orchestrator-status", { markdown: plain(`${statusMarkdown(plan, label)}${held ? `\n\n**Waiting for its branch**\n\n${held}` : ""}\n\n**Recent traces**\n\n\`\`\`\n${traces}\n\`\`\``) }); return; }
+        if (plan && ctx.mode === "tui") { pi.appendEntry("pi-orchestrator-status", { markdown: plain(`${statusMarkdown(plan, label)}${held ? `\n\n**Waiting for its branch**\n\n${held}` : ""}${putOff ? `\n\n**Not in the session yet**\n\n${putOff}` : ""}\n\n**Recent traces**\n\n\`\`\`\n${traces}\n\`\`\``) }); return; }
         ctx.ui.notify(
           plain(
             `${plan ? `${label}\n${(checklist(plan) ?? [`Plan · ${planLine(plan)}`]).join("\n")}` : enabled
-              ? `Plan mode enabled; no plan yet.${lastReplan ? `\nLast replan (${lastReplan.at}): ${lastReplan.reason}` : ""}` : "Orchestrator disabled."}${held ? `\n\nWaiting for its branch:\n${held}` : ""}\n\nRecent traces:\n${traces}`
+              ? `Plan mode enabled; no plan yet.${lastReplan ? `\nLast replan (${lastReplan.at}): ${lastReplan.reason}` : ""}` : "Orchestrator disabled."}${held ? `\n\nWaiting for its branch:\n${held}` : ""}${putOff ? `\n\nNot in the session yet:\n${putOff}` : ""}\n\nRecent traces:\n${traces}`
           ), "info");
         return;
       }

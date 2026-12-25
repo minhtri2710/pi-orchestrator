@@ -2422,3 +2422,127 @@ test("a run that starts or settles after the shutdown sends nothing for the clos
     assert.equal(reviews(h).length, 0);
   } finally { await h.start(next); await h.run("off", next); await h.shutdown("quit", next); await h.close(); }
 });
+
+/** Runs `act` once, inside the next commit on the executor's conversation, before it admits anything. */
+async function duringExecutorCommit(ctx: any, act: () => Promise<unknown>) {
+  const runtime = await getDurableRuntime(ctx, "pi-orchestrator"), find = runtime.harness.conversation.bind(runtime.harness);
+  const seen: { hit: boolean; conversation?: number } = { hit: false };
+  (runtime.harness as any).conversation = async (...args: Parameters<typeof find>) => {
+    const conversation = (await find(...args))!, commit = conversation.commit.bind(conversation);
+    (conversation as any).commit = async (...change: Parameters<typeof commit>) => {
+      if (!seen.hit) { seen.hit = true; seen.conversation = args[0] as number; await act(); }
+      return commit(...change);
+    };
+    return conversation;
+  };
+  return seen;
+}
+/** How many of the conversation's runs have not ended. */
+async function liveRuns(ctx: any) {
+  const runtime = await getDurableRuntime(ctx, "pi-orchestrator");
+  return (await runtime.harness.inspect(BACKGROUND_CONTEXT)).submissions.length;
+}
+
+for (const sender of ["a resume", "a message", "a model switch"] as const) for (const stopper of ["off", "a replan"] as const)
+  test(`${stopper} during the commit of ${sender} admits no run, and the plan stays as it was left, also after reopening`, async () => {
+    const unregister = registerLevelsProvider(() => ({ hard: [{ model: "b/run" }, { model: "b/alt" }] }));
+    const never = gated(), first = gated();
+    let calls = 0, switched = false;
+    const stop = onModelFallback(() => { switched = true; });
+    const t = await twoStarts(`hold-${sender}-${stopper}`.replaceAll(" ", "-"), async () => {
+      if (++calls === 1) {
+        if (sender === "a resume") return fauxAssistantMessage("first answer");
+        if (sender === "a model switch") { await first.gate; return quotaError(); }
+      }
+      await never.gate;
+      return fauxAssistantMessage("late");
+    });
+    try {
+      await t.h.plan(t.ctx);
+      if (sender === "a resume") await until(() => reviews(t.h).length === 1);
+      else await until(() => calls === 1);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      let stored = "";
+      const seen = await duringExecutorCommit(t.ctx, async () => {
+        if (stopper === "off") await t.h.run("off", t.ctx);
+        else await t.h.review("replan", undefined, t.ctx);
+        await t.h.run("status", t.ctx);
+        stored = t.h.state.notes.at(-1)!.split("\n\nRecent traces")[0]!;
+      });
+      const before = calls;
+      if (sender === "a resume") await assert.rejects(t.h.review("resume", undefined, t.ctx), /stopped meanwhile, so it does not carry on/);
+      else if (sender === "a message") await assert.rejects(t.h.tools.orchestrator_message.execute("t", { text: "more" }, undefined, undefined, t.ctx), /stopped meanwhile, so it does not carry on/);
+      else first.release();
+      await until(() => seen.hit);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      assert.equal(calls, before, "the executor is not asked again");
+      assert.equal(await liveRuns(t.ctx), 0);
+      assert.equal(switched, false);
+      assert.doesNotMatch(t.h.state.statuses["pi-orchestrator"] ?? "", /stopped|Error/);
+      await t.h.run("status", t.ctx);
+      assert.equal(t.h.state.notes.at(-1)!.split("\n\nRecent traces")[0], stored);
+      await end(t.h, "quit", t.ctx);
+      await t.reopen();
+      assert.equal((await t.status()).split("\n\nRecent traces")[0], stored);
+      assert.equal(await liveRuns(t.next), 0);
+      assert.equal(calls, before);
+    } finally { stop(); unregister(); await t.done(); }
+  });
+
+test("a message whose executor was replaced by a new one during its commit is not admitted to the old one", async () => {
+  const never = gated();
+  let calls = 0;
+  const t = await twoStarts("hold-replaced", async () => { calls++; await never.gate; return fauxAssistantMessage("late"); });
+  try {
+    await t.h.plan(t.ctx);
+    await until(() => calls === 1);
+    const seen = await duringExecutorCommit(t.ctx, async () => {
+      await t.h.run("off", t.ctx);
+      await t.h.run("on", t.ctx);
+      await t.h.run("approve", t.ctx);
+      await until(() => calls === 2);
+    });
+    await assert.rejects(t.h.tools.orchestrator_message.execute("t", { text: "for the old one" }, undefined, undefined, t.ctx), /stopped meanwhile/);
+    assert.ok(seen.hit);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(calls, 2);
+    assert.equal(await liveRuns(t.ctx), 1, "only the new executor's run");
+  } finally { await t.done(); }
+});
+
+for (const sender of ["a resume", "a message"] as const) for (const stopper of ["off", "a replan"] as const)
+  test(`${stopper} while the commit of ${sender} is being written stops the admitted run, and the tool says so`, async () => {
+    const never = gated();
+    let calls = 0;
+    const t = await twoStarts(`written-${sender}-${stopper}`.replaceAll(" ", "-"), async () => {
+      if (++calls === 1 && sender === "a resume") return fauxAssistantMessage("first answer");
+      await never.gate;
+      return fauxAssistantMessage("late");
+    });
+    try {
+      await t.h.plan(t.ctx);
+      if (sender === "a resume") await until(() => reviews(t.h).length === 1);
+      else await until(() => calls === 1);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const runtime = await getDurableRuntime(t.ctx, "pi-orchestrator"), find = runtime.harness.conversation.bind(runtime.harness);
+      let hit = false;
+      (runtime.harness as any).conversation = async (...args: Parameters<typeof find>) => {
+        const conversation = (await find(...args))!, commit = conversation.commit.bind(conversation);
+        (conversation as any).commit = async (...change: Parameters<typeof commit>) => {
+          const written = await commit(...change);
+          if (!hit) { hit = true; if (stopper === "off") await t.h.run("off", t.ctx); else await t.h.review("replan", undefined, t.ctx); }
+          return written;
+        };
+        return conversation;
+      };
+      await assert.rejects(sender === "a resume" ? t.h.review("resume", undefined, t.ctx) : t.h.tools.orchestrator_message.execute("t", { text: "more" }, undefined, undefined, t.ctx), /stopped meanwhile, so it does not carry on/);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      assert.equal(await liveRuns(t.ctx), 0);
+      const stored = (await t.h.run("status", t.ctx), t.h.state.notes.at(-1)!.split("\n\nRecent traces")[0]);
+      assert.doesNotMatch(stored!, /· approved/);
+      await end(t.h, "quit", t.ctx);
+      await t.reopen();
+      assert.equal((await t.status()).split("\n\nRecent traces")[0], stored);
+      assert.equal(await liveRuns(t.next), 0);
+    } finally { await t.done(); }
+  });
