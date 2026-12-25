@@ -56,6 +56,7 @@ import {
   type ExecutorSettings,
   type StepCall
 } from "./executor.ts";
+import type { Tx } from "@earendil-works/pi-durable";
 import { flushDurableUsage, hasDurableRuntime, syncRuntimeModels, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { durableTraces } from "@minhtri2710/pi-durable-shared/session-store";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
@@ -225,6 +226,12 @@ export default function (pi: ExtensionAPI) {
   /** Sends the user's review notes: they steer a running turn before its next model call, and start one when the session is idle. */
   const reviewMessage = (title: string, content: string) => pi.sendMessage({ customType: "pi-orchestrator", details: { title }, content, display: true }, { deliverAs: "steer", triggerTurn: true });
 
+  /** Saves, in the commit that admits it, that the plan follows run `submissionId` of its executor. */
+  async function recordRun(tx: Tx, owner: Plan, submissionId: number, changes: { model?: string; attemptedModels?: string[] } = {}) {
+    const { asking: _answered, ...executor } = owner.executor!;
+    (await tx.doc(OrchestratorState)).plan = { ...owner, executor: { ...executor, ...changes, submissionId } };
+  }
+
   /** Follows the executor's current run: one that ends before the plan is done gives the plan back to the planner. */
   function watchExecutor(ctx: ExtensionContext) {
     const owner = plan, ref = owner?.executor, host = runtime, gen = generation;
@@ -246,7 +253,9 @@ export default function (pi: ExtensionAPI) {
       let tried = "";
       if (outcome.status === "failed" && outcome.reason !== undefined && isTransientModelError(outcome.reason, outcome.detail)) {
         syncRuntimeModels(host, ctx.modelRegistry);
-        const switched = await switchExecutorModel(host, ref, ctx.modelRegistry, executor.attemptedModels ?? [], outcome.detail);
+        const switched = await switchExecutorModel(host, ref, ctx.modelRegistry, executor.attemptedModels ?? [], outcome.detail,
+          // A shutdown meanwhile still records it: the next load follows this run.
+          async (tx, submissionId, next, attempted) => { if (plan === owner && owner.executor === executor && executionApproved) await recordRun(tx, owner, submissionId, { model: next.spec, attemptedModels: attempted }); });
         if (stale()) return;
         if (switched && "busy" in switched) return;
         if (switched) executor.attemptedModels = switched.attempted;
@@ -722,7 +731,8 @@ export default function (pi: ExtensionAPI) {
           owner.executor.submissionId = await sendToExecutor(
             runtime,
             owner.executor,
-            `The planner reviewed your work and sends you back to it. Step ${owner.steps.find((step) => step.status === "running")?.id} is running.\nPlanner's note: ${params.evidence}`);
+            `The planner reviewed your work and sends you back to it. Step ${owner.steps.find((step) => step.status === "running")?.id} is running.\nPlanner's note: ${params.evidence}`,
+            (tx, submissionId) => recordRun(tx, owner, submissionId));
         } catch (error) { owner.phase = "review"; executionApproved = false; reconcileMode(); throw error; }
         try { await settle(ctx); } finally { watchExecutor(ctx); }
         return { content: [{ type: "text", text: `${planText(owner)}\n\nThe executor carries on; its steps appear in the checklist. Do not execute the plan yourself.` }], details: structuredClone(owner) };
@@ -761,7 +771,7 @@ export default function (pi: ExtensionAPI) {
       const owner = plan, host = runtime;
       if (!owner || !enabled || !executionApproved || !owner.executor || !host) throw new Error("No executor is running, so the message was not sent. " + situation());
       syncRuntimeModels(host, ctx.modelRegistry);
-      owner.executor.submissionId = await sendToExecutor(host, owner.executor, `Message from the planner:\n${params.text}`);
+      owner.executor.submissionId = await sendToExecutor(host, owner.executor, `Message from the planner:\n${params.text}`, (tx, submissionId) => recordRun(tx, owner, submissionId));
       delete owner.executor.asking;
       try { await saveState(); } finally { syncActivity(ctx); watchExecutor(ctx); }
       return { content: [{ type: "text", text: "Sent. The executor carries on; its steps appear in the checklist." }], details: structuredClone(owner) };

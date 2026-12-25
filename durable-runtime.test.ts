@@ -1455,8 +1455,8 @@ test("switchExecutorModel distinguishes ConversationBusy from a model in no leve
     },
   }) as any;
   try {
-    assert.equal(await switchExecutorModel(fakeRuntime({ provider: "x", modelId: "none" }), { conversationId: 7, submissionId: 1 }, registry, [], undefined), undefined);
-    assert.deepEqual(await switchExecutorModel(fakeRuntime({ provider: "b", modelId: "run" }, new ConversationBusy(7 as never)), { conversationId: 7, submissionId: 1 }, registry, [], undefined), { busy: true });
+    assert.equal(await switchExecutorModel(fakeRuntime({ provider: "x", modelId: "none" }), { conversationId: 7, submissionId: 1 }, registry, [], undefined, async () => {}), undefined);
+    assert.deepEqual(await switchExecutorModel(fakeRuntime({ provider: "b", modelId: "run" }, new ConversationBusy(7 as never)), { conversationId: 7, submissionId: 1 }, registry, [], undefined, async () => {}), { busy: true });
   } finally { unregister(); }
 });
 
@@ -2246,4 +2246,97 @@ for (const from of ["the retry timer", "a load"] as const)
       await new Promise((resolve) => setTimeout(resolve, 100));
       assert.equal(reviews(h).length, 1);
     } finally { await h.start(last); await h.run("off", last); await h.shutdown("quit", last); await h.close(); }
+  });
+
+/** The planner sessions of one stored state, and an executor whose answers the test decides. */
+async function twoStarts(id: string, run: (model: string, call: number) => Promise<ReturnType<typeof fauxAssistantMessage>>) {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  let call = 0;
+  h.faux.setResponses(Array(20).fill((_context: unknown, options: { signal?: AbortSignal } | undefined, _state: unknown, model: { id: string }) => Promise.race([
+    run(model.id, ++call),
+    new Promise<never>((_resolve, reject) => options?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }))
+  ])) as never);
+  const ctx = h.make(id, AGENT_DIR), next = h.make(id, AGENT_DIR);
+  await h.start(ctx);
+  const reopen = async () => { await h.start(next); await h.modeOn(next); };
+  const status = async () => { await h.run("status", next); return h.state.notes.at(-1)!; };
+  const done = async () => { await h.run("off", next); await h.shutdown("quit", next); await h.close(); };
+  return { h, ctx, next, reopen, status, done };
+}
+/** Quits at the first state save from now that `when` accepts, before it is written. */
+async function quitAtSave(h: Awaited<ReturnType<typeof orchestratorHarness>>, ctx: any, when: () => boolean, before: () => Promise<void> = async () => {}) {
+  const runtime = await getDurableRuntime(ctx, "pi-orchestrator"), commit = runtime.harness.commit.bind(runtime.harness);
+  const quit: { ended?: Promise<void> } = {};
+  (runtime.harness as any).commit = async (...change: Parameters<typeof commit>) => {
+    if (!quit.ended && when()) { await before(); await (quit.ended = end(h, "quit", ctx)); }
+    return commit(...change);
+  };
+  return async () => { await until(() => quit.ended !== undefined); await quit.ended; };
+}
+const quotaError = () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "insufficient_quota: You exceeded your current quota" });
+const gated = () => { let release!: () => void; const gate = new Promise<void>((resolve) => { release = resolve; }); return { gate, release }; };
+
+for (const [how, header] of [
+  ["finished", /stopped before the plan was finished \(done: alt answer\)/],
+  ["still running", /stopped before the plan was finished \(done: alt answer\)/],
+  ["failed", /insufficient_quota[\s\S]*Models tried: b\/run, b\/alt/]
+] as const) test(`a quit after a model switch, the switched run ${how}, leaves a reopened plan that follows it and gets one review`, async () => {
+  const unregister = registerLevelsProvider(() => ({ hard: [{ model: "b/run" }, { model: "b/alt" }] }));
+  const { gate, release } = gated();
+  let settled = false, switched = false, saving = false;
+  const stop = onModelFallback(() => { switched = true; });
+  const t = await twoStarts(`switch-${how.replace(" ", "-")}`, async (model) => {
+    if (model === "run") return quotaError();
+    if (how === "still running") await gate;
+    settled = true;
+    return how === "failed" ? quotaError() : fauxAssistantMessage("alt answer");
+  });
+  try {
+    // The save the watcher makes once the switch is committed follows the status it shows.
+    onStatus(t.ctx, () => switched, () => { saving = true; });
+    const quit = await quitAtSave(t.h, t.ctx, () => saving, async () => {
+      if (how === "still running") return;
+      await until(() => settled);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    await t.h.plan(t.ctx);
+    await quit();
+    await t.reopen();
+    if (how === "still running") {
+      assert.match(await t.status(), /EXECUTE · approved · executor b\/alt running/);
+      assert.equal(reviews(t.h).length, 0);
+      release();
+    }
+    await until(() => reviews(t.h).length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(reviews(t.h).length, 1);
+    assert.match(reviews(t.h)[0]!.content, header);
+  } finally { stop(); unregister(); await t.done(); }
+});
+
+for (const how of ["an answer to its question", "a resume"] as const)
+  test(`a quit after the executor was sent ${how}, before the next save, leaves a reopened plan that follows the new run`, async () => {
+    const { gate, release } = gated();
+    const answer = how === "an answer to its question";
+    const t = await twoStarts(`send-${how.split(" ")[1]}`, async (_model, call) => {
+      if (call === 1) return answer ? fauxAssistantMessage(fauxToolCall("orchestrator_step", { action: "ask", evidence: "which port?" }), { stopReason: "toolUse" }) : fauxAssistantMessage("first answer");
+      if (call === 2 && answer) return fauxAssistantMessage("asked");
+      await gate;
+      return fauxAssistantMessage("last answer");
+    });
+    try {
+      await t.h.plan(t.ctx);
+      await until(() => reviews(t.h).length === 1);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const quit = await quitAtSave(t.h, t.ctx, () => true);
+      await Promise.resolve(answer ? t.h.tools.orchestrator_message.execute("t", { text: "8080" }, undefined, undefined, t.ctx) : t.h.review("resume", undefined, t.ctx)).catch(() => {});
+      await quit();
+      await t.reopen();
+      assert.match(await t.status(), /EXECUTE · approved/);
+      release();
+      await until(() => reviews(t.h).length === 2);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(reviews(t.h).length, 2);
+      assert.match(reviews(t.h)[1]!.content, /done: last answer/);
+    } finally { await t.done(); }
   });

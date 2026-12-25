@@ -164,11 +164,18 @@ export async function startExecutor(runtime: DurableRuntime, cwd: string, settin
   }
 }
 
+/** Stores the run a commit admits in that same commit, so no quit can leave the plan following an older one. */
+export type RecordRun = (tx: Tx, submissionId: number) => Promise<void>;
+
 /** Sends the executor a message: it steers a run in progress and starts a new run when the executor is idle. */
-export async function sendToExecutor(runtime: DurableRuntime, ref: ExecutorRef, content: string) {
+export async function sendToExecutor(runtime: DurableRuntime, ref: ExecutorRef, content: string, record: RecordRun) {
   const conversation = await runtime.harness.conversation(ref.conversationId as ConversationId, BACKGROUND_CONTEXT);
   if (!conversation) throw new Error("The executor's conversation is missing");
-  return conversation.commit((tx) => conversation.admit(tx, { type: "input", content, whenBusy: "steer" }), BACKGROUND_CONTEXT);
+  return conversation.commit(async (tx) => {
+    const submissionId = await conversation.admit(tx, { type: "input", content, whenBusy: "steer" }) as number;
+    await record(tx, submissionId);
+    return submissionId;
+  }, BACKGROUND_CONTEXT);
 }
 
 export async function abortExecutor(runtime: DurableRuntime, ref: ExecutorRef) {
@@ -221,7 +228,7 @@ export async function watchRun(runtime: DurableRuntime, ref: ExecutorRef, submis
  * when the conversation or model is missing or its model is in no level.
  */
 export type SwitchExecutorResult = { submissionId: number; next: ResolvedLevel; attempted: string[] } | { attempted: string[] } | { busy: true };
-export async function switchExecutorModel(runtime: DurableRuntime, ref: ExecutorRef, registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, attempted: readonly string[], failure: JsonValue | undefined): Promise<SwitchExecutorResult | undefined> {
+export async function switchExecutorModel(runtime: DurableRuntime, ref: ExecutorRef, registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, attempted: readonly string[], failure: JsonValue | undefined, record: (tx: Tx, submissionId: number, next: ResolvedLevel, attempted: string[]) => Promise<void>): Promise<SwitchExecutorResult | undefined> {
   const conversation = await runtime.harness.conversation(ref.conversationId as ConversationId, BACKGROUND_CONTEXT);
   const current = conversation && (await conversation.agent(BACKGROUND_CONTEXT)).model;
   if (!conversation || !current) return undefined;
@@ -233,6 +240,7 @@ export async function switchExecutorModel(runtime: DurableRuntime, ref: Executor
     let submissionId: number;
     try { submissionId = await conversation.admit(tx, { type: "continue" }) as number; } catch (error) { if (error instanceof ConversationBusy) return { busy: true as const }; throw error; }
     await configure(tx, conversation.id, { model: { provider: next.provider, modelId: next.modelId }, ...(next.thinking ? { thinkingLevel: next.thinking } : {}) });
+    await record(tx, submissionId, next, tried);
     return { submissionId, next, attempted: tried };
   }, BACKGROUND_CONTEXT);
 }
