@@ -2979,6 +2979,8 @@ test("a field the schema does not name is refused with its name, its place and t
     assert.match(said, /unknown "goals" \(allowed: goal, steps, level, executor\)/);
     assert.match(said, /unknown "modle" in executor \(allowed: tools, model, thinking\)/);
     assert.match(said, /unknown "verfy" in steps\[1\] \(allowed: id, task, files, verify, replanIf\)/);
+    // One step sent without its list is still a step: validation would read it as a list of one.
+    assert.match(refused(plan, { goal: "g", steps: { id: "one", task: "t", verfy: ["x"] } }), /unknown "verfy" in steps\[0\]/);
     // A nested value sent as JSON text is read before it is checked.
     assert.match(refused(plan, { goal: "g", steps: JSON.stringify([{ id: "one", task: "t", evidence: "e" }]) }), /unknown "evidence" in steps\[0\]/);
     for (const key of ["constructor", "toString", "__proto__"])

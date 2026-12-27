@@ -48,7 +48,8 @@ const SHOWN = 5;
 const firstFew = (items: string[], separator: string) => items.slice(0, SHOWN).join(separator) + (items.length > SHOWN ? `${separator}and ${items.length - SHOWN} more` : "");
 /** Each object of `value` with keys its schema does not name: which, where, and the ones it may have. */
 function unknownKeys(schema: any, value: unknown, at: string): string[] {
-  if (Array.isArray(value)) return schema.items ? value.flatMap((item, i) => unknownKeys(schema.items, item, `${at}[${i}]`)) : [];
+  // Validation reads one value where a list is expected as a list of it, so it is checked as one.
+  if (schema.items) return (Array.isArray(value) ? value : [value]).flatMap((item, i) => unknownKeys(schema.items, item, `${at}[${i}]`));
   if (!schema.properties || typeof value !== "object" || value === null) return [];
   const allowed = Object.keys(schema.properties), entries = Object.entries(value);
   // Own names of the schema only: `constructor` or `toString` is as unknown as any other.
