@@ -529,6 +529,8 @@ export default function (pi: ExtensionAPI) {
     syncRuntimeModels(host, ctx.modelRegistry);
     const { settings, label } = executorSettings(ctx, value);
     if (value.setup?.tools) settings.tools = await selectWorkerTools(value.setup.tools, getAgentDir());
+    // A plan recorded or the mode switched off during that wait: nothing may be left marked approved.
+    if (gen !== generation || plan !== value || !enabled) throw new Error("Plan changed while starting the executor");
     approvePlan(value);
     const next = value.steps.find((step) => step.status === "running");
     executionApproved = true; reconcileMode();

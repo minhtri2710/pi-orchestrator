@@ -5,7 +5,9 @@ import { defineDoc } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { closeDurableRuntime, getDurableRuntime, isOpen } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initTheme } from "@earendil-works/pi-coding-agent";
@@ -3034,4 +3036,85 @@ test("a plan saved with fields the schema does not name still opens and runs on"
     const end = next.make("extra keys", AGENT_DIR);
     await next.run("off", end); await next.shutdown("quit", end); await next.close(); await first.close();
   }
+});
+
+/** A worker MCP server in this process that answers nothing while held, so a test can stop tool selection half way. */
+async function heldMcp() {
+  let gate = Promise.resolve(), open = () => {}, asked = 0, version = 0;
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", async () => {
+      const message = body ? JSON.parse(body) : {};
+      if (message.id === undefined) { response.writeHead(request.method === "POST" ? 202 : 405).end(); return; }
+      asked++;
+      await gate;
+      const result = message.method === "initialize" ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "held", version: "1" } }
+        : message.method === "tools/list" ? { tools: [{ name: "look", inputSchema: { type: "object" } }] } : undefined;
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...(result ? { result } : { error: { code: -32601, message: "no such method" } }) }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const file = join(AGENT_DIR, "mcp.json");
+  // A changed definition is connected anew by the next selection.
+  const write = () => writeFileSync(file, JSON.stringify({ mcpServers: { held: { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`, headers: { "x-version": String(++version) } } } }));
+  write();
+  return {
+    hold: () => { gate = new Promise((resolve) => { open = resolve; }); asked = 0; write(); },
+    waiting: () => asked > 0,
+    release: () => open(),
+    close: async () => { open(); rmSync(file, { force: true }); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
+  };
+}
+
+test("a plan recorded while an approval waits for its tools stays unapproved, runs only when approved itself, and is so after a reopen", async () => {
+  const first = await orchestratorHarness({ autoApprove: false, executor: EXEC });
+  const next = await orchestratorHarness({ autoApprove: false, executor: EXEC });
+  const mcp = await heldMcp();
+  try {
+    const ctx = first.make("replaced while approving", AGENT_DIR);
+    await first.start(ctx);
+    const record = (goal: string, tools?: string[]) => first.tools.orchestrator_plan.execute("t", { goal, steps: [{ id: "one", task: "do" }], ...(tools ? { executor: { tools } } : {}) }, undefined, undefined, ctx);
+    await record("old", ["read", "mcp__held__*"]);
+    mcp.hold();
+    const approving = first.run("approve", ctx);
+    const failed = assert.rejects(approving, /Plan changed while starting the executor/);
+    await until(mcp.waiting);
+    await record("new");
+    mcp.release();
+    await failed;
+    assert.equal(await first.blocked(ctx), true);
+    assert.equal(first.hung.started, 0);
+    await first.shutdown("quit", ctx);
+    const after = next.make("replaced while approving", AGENT_DIR);
+    await next.start(after);
+    await next.run("status", after);
+    assert.match(next.state.notes.at(-1)!, /approval required[\s\S]*new|new[\s\S]*approval required/);
+    assert.equal(next.hung.started, 0);
+    await next.run("approve", after);
+    assert.doesNotMatch(next.state.notes.join("\n"), /already executing/);
+    await until(() => next.hung.started === 1);
+  } finally {
+    const end = next.make("replaced while approving", AGENT_DIR);
+    await next.run("off", end); await next.shutdown("quit", end); await next.close(); await first.close(); await mcp.close();
+  }
+});
+
+test("plan mode switched off while an approval waits for its tools leaves nothing approved", async () => {
+  const h = await orchestratorHarness({ autoApprove: false, executor: EXEC });
+  const mcp = await heldMcp();
+  try {
+    await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }], executor: { tools: ["mcp__held__*"] } }, undefined, undefined, h.ctx);
+    mcp.hold();
+    const failed = assert.rejects(h.run("approve"), /Plan changed while starting the executor/);
+    await until(mcp.waiting);
+    await h.run("off");
+    mcp.release();
+    await failed;
+    await h.run("on");
+    assert.equal(await h.blocked(), true);
+    assert.equal(h.hung.started, 0);
+    await h.run("approve");
+    await until(() => h.hung.started === 1);
+  } finally { await h.run("off"); await h.close(); await mcp.close(); }
 });
