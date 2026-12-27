@@ -75,7 +75,7 @@ import { createGoalMode } from "./goal-mode.ts";
 import { randomUUID } from "node:crypto";
 import { createDelivery, type Pending } from "./delivery.ts";
 import { onBranch } from "@minhtri2710/pi-durable-shared/on-branch";
-import { MessageSchema, PlanSchema, ReviewSchema, StepSchema } from "./tool-schemas.ts";
+import { MessageSchema, PlanSchema, ReviewSchema, StepSchema, requireEvidence } from "./tool-schemas.ts";
 import { ModelsView, planResult, planText, progress, registerRenderers } from "./views.ts";
 
 const handoffs = processState("pi-orchestrator.handoffs", () => new Map<string, ReturnType<typeof setTimeout>>());
@@ -824,6 +824,7 @@ export default function (pi: ExtensionAPI) {
       if (elsewhere) throw new Error(elsewhere);
       const owner = plan;
       if (!owner || !enabled || !executionApproved || !owner.direct) throw new Error("No plan is running directly in this session");
+      requireEvidence(params.evidence);
       if (params.action === "replan") {
         executionApproved = false; plan = undefined; lastReplan = noteReplan(params.evidence, owner.anchor); announced = "plan"; reconcileMode(); await settle(ctx);
         return {

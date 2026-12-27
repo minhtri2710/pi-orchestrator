@@ -28,7 +28,7 @@ import { plain, sessionHolder } from "@minhtri2710/pi-durable-shared/status";
 import { codemodeSection as codemodeSectionFor, decodeCodemodeCalls, JUDGMENT, NO_WEAKENING, projectRulesBlock, entryText, textOf, workerAgentOptions, type WorkerAgent } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { preview } from "./orchestrator-utils.ts";
 import { getDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { EVIDENCE_MAX, evidenceField } from "./tool-schemas.ts";
+import { EVIDENCE_MAX, evidenceField, requireEvidence } from "./tool-schemas.ts";
 
 /**
  * The executor is a conversation of its own in the orchestrator's durable runtime, with the tools a swarm worker has.
@@ -75,6 +75,7 @@ export const stepTool = defineTool({
     // parks again until an instance registers, or the executor is aborted.
     if (handler === null || (!handler && api.checkpoint)) return { kind: "sleep" as const, until: api.now() + STEP_RETRY_MS, checkpoint: {} };
     if (!handler) throw new Error("The orchestrator is not running in this Pi process");
+    requireEvidence((args as StepCall).evidence);
     const result = await handler(args as StepCall);
     return { output: [{ type: "text", text: result }], structuredOutput: { result } };
   },

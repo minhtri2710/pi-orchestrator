@@ -6,7 +6,11 @@ import { WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-
 const stringEnum = <T extends readonly string[]>(values: T, options?: { description?: string }) => Type.Unsafe<T[number]>(StringEnum(values, options));
 export const EVIDENCE_MAX = 8000;
 /** The one text field of both orchestrator_step schemas. */
-export const evidenceField = (uses: string) => Type.String({ minLength: 1, maxLength: EVIDENCE_MAX, description: `The only text field, at most ${EVIDENCE_MAX} characters: ${uses}` });
+export const evidenceField = (uses: string) => Type.String({ minLength: 1, maxLength: EVIDENCE_MAX, description: `The only text field, not blank, at most ${EVIDENCE_MAX} characters: ${uses}` });
+/** Refused in code, not by a schema pattern: the model then reads what to do, and no provider has to accept the keyword. */
+export function requireEvidence(evidence: string) {
+  if (!evidence.trim()) throw new Error("evidence is blank: write it out in that field, then call again");
+}
 export const StepSchema = Type.Object({ action: stringEnum(["complete_step", "replan"] as const), stepId: Type.Optional(Type.String()), evidence: evidenceField("the proof for complete_step, the reason for replan") });
 export const PlanSchema = Type.Object({
   goal: Type.String({ minLength: 1, maxLength: 4000, description: "The user's original problem; the review checks the result against it" }),

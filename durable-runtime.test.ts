@@ -224,6 +224,44 @@ for (const [action, header] of [["complete_step", /^\[plan review\]/], ["replan"
     } finally { release(); await h.run("off"); await h.close(); }
   });
 
+for (const action of ["complete_step", "replan", "ask"] as const)
+  test(`empty or blank evidence is refused for the executor's ${action}, with the plan unchanged`, async () => {
+    const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+    const refused: any[] = [];
+    const step = (evidence: string) => async (context: any) => {
+      refused.push(context.messages.at(-1));
+      return fauxAssistantMessage(fauxToolCall("orchestrator_step", { action, evidence }), { stopReason: "toolUse" });
+    };
+    try {
+      for (const schema of [StepSchema, stepTool.parameters]) assert.equal((await import("typebox/value")).Value.Check(schema, { action: "complete_step", evidence: "" }), false);
+      h.faux.setResponses([step(""), step(" \n\t "), async (context: any, options: any) => { refused.push(context.messages.at(-1)); return h.hang(context, options); }, h.hang] as never);
+      await h.plan();
+      await until(() => refused.length === 3);
+      for (const result of refused.slice(1)) {
+        assert.equal(result.isError, true);
+        assert.match(JSON.stringify(result.content), /evidence/);
+      }
+      assert.equal(h.state.sent.filter((message) => /^(Step one done|\[plan review\]|\[plan replan\]|\[executor question\])/.test(message.content)).length, 0);
+      await h.run("status");
+      assert.match(h.state.notes.at(-1)!, /EXECUTE · approved[\s\S]*0\/1 done/);
+    } finally { await h.run("off"); await h.close(); }
+  });
+
+test("a directly run plan refuses blank evidence with the plan unchanged, and its replan shows 8000 characters whole", async () => {
+  const h = await orchestratorHarness({ autoApprove: true });
+  const step = (action: string, evidence: string) => h.tools.orchestrator_step.execute("t", { action, evidence }, undefined, undefined, h.ctx);
+  try {
+    assert.equal((await h.plan()).details.direct, true);
+    for (const action of ["complete_step", "replan"])
+      for (const blank of ["", " \n\t "]) await assert.rejects(step(action, blank), /evidence is blank/);
+    await h.run("status");
+    assert.match(h.state.notes.at(-1)!, /EXECUTE · approved · direct[\s\S]*0\/1 done/);
+    const evidence = `start ${"x".repeat(EVIDENCE_MAX - 10)} end`;
+    const result = await step("replan", evidence);
+    assert.ok(result.content[0].text.includes(evidence));
+  } finally { await h.run("off"); await h.close(); }
+});
+
 test("the review the planner gets carries what the executor ran, read from its conversation", async () => {
   const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
   try {
