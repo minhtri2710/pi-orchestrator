@@ -4,7 +4,9 @@ import { readJsonObject, writeJsonAtomic } from "@minhtri2710/pi-durable-shared/
 import { MODEL_THINKING_LEVELS } from "@minhtri2710/pi-durable-shared/levels";
 import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 
-export type Step = { id: string; task: string; files?: string[]; verify?: string[]; replanIf?: string[]; status: "pending" | "running" | "done" };
+export type Step = { id: string; task: string; files?: string[]; verify?: string[]; replanIf?: string[]; status: "pending" | "running" | "done";
+  /** What the executor reported when it completed the step, whole. */
+  evidence?: string };
 /** The executor the planner chose for one plan: its tools (omitted, every tool it has by default) and its model, picked or resolved from a level when the plan was recorded (omitted, the configured executor role). */
 export type ExecutorSetup = { tools?: string[]; model?: string; thinking?: ModelThinkingLevel };
 /** `executor` is where the plan executor conversation lives, so a restart finds it again; `model` is its model as
