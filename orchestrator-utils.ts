@@ -140,7 +140,7 @@ export function phaseNote(kind: PhaseKind): string {
     " do the work.", "- Execute the running step yourself, then verify it with real commands or checks. Do not hand a step to" +
     " teamwork_workflow, run_workflow or swarm: this session already holds its context, and a worker would load it" +
     " again.", "- Record each verified step with orchestrator_step(complete_step), its stepId and the evidence (commands run" +
-    " and their exit status, files with line numbers); it starts the next step, and the last one finishes the plan.", "- If a replanIf condition triggers or an assumption breaks, call orchestrator_step(replan) with what you found:" +
+    " and their exit status, files with line numbers); it starts the next step, and the last one finishes the plan.", "- If a replanIf condition triggers or an assumption breaks, call orchestrator_step(replan) with what you found as evidence:" +
     " the plan is discarded and you are back in PLAN.", "- Never weaken, skip or delete a test or its assertions to make a check pass."].join("\n");
   if (kind === "review") return head + ["You are in Orchestrator REVIEW phase (planner).",
     "- Check the executor evidence against the goal and each step verify criteria.", "- Judge in order of stakes: (1) the result solves the user's original problem, not only the steps as written;" +

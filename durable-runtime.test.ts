@@ -13,6 +13,7 @@ import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { writeConfig, type Config } from "./orchestrator-utils.ts";
 import { modelLoad, onModelFallback, registerLevelsProvider, resetModelLoad, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
 import { executorActivity, executorEvidence, executorInstructions, stepHandlers, stepTool, switchExecutorModel, type StepCall } from "./executor.ts";
+import { EVIDENCE_MAX, StepSchema } from "./tool-schemas.ts";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 
 // The executor runs on a faux model that hangs until it is aborted, so a test steers the plan through the executor's orchestrator_step handler.
@@ -184,6 +185,44 @@ test("executor instructions give it the problem, forbid weakening tests, ask for
   assert.match(text, /fails twice on one step[\s\S]*orchestrator_step\(replan\)/);
   assert.match(text, /1-based line numbers/);
 });
+
+test("both orchestrator_step schemas take evidence up to one limit, which the field and the executor's instructions name", async () => {
+  const { Value } = await import("typebox/value");
+  const call = (length: number) => ({ action: "complete_step", evidence: "x".repeat(length) });
+  for (const schema of [StepSchema, stepTool.parameters]) {
+    assert.equal(Value.Check(schema, call(EVIDENCE_MAX)), true);
+    assert.equal(Value.Check(schema, call(EVIDENCE_MAX + 1)), false);
+    assert.ok((schema as any).properties.evidence.description.includes(String(EVIDENCE_MAX)));
+  }
+  assert.equal(EVIDENCE_MAX, 8000);
+  const text = executorInstructions(process.cwd());
+  assert.ok(text.includes("tools.orchestrator_step({ action, stepId, evidence })"));
+  assert.ok(text.includes(`${EVIDENCE_MAX} characters`));
+});
+
+for (const [action, header] of [["complete_step", /^\[plan review\]/], ["replan", /^\[plan replan\]/], ["ask", /^\[executor question\]/]] as const)
+  test(`${action} carries 8000 characters of evidence whole to the planner, and one more is refused before anything changes`, async () => {
+    const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+    const evidence = `start ${"x".repeat(EVIDENCE_MAX - 10)} end`;
+    assert.equal(evidence.length, EVIDENCE_MAX);
+    let release!: () => void, refused: unknown;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const step = (text: string) => fauxAssistantMessage(fauxToolCall("orchestrator_step", { action, evidence: text }), { stopReason: "toolUse" });
+    const messages = () => h.state.sent.filter((message) => header.test(message.content));
+    try {
+      h.faux.setResponses([step(evidence + "!"), async (context: any) => { refused = context.messages.at(-1); await gate; return step(evidence); }, h.hang, h.hang] as never);
+      await h.plan();
+      await until(() => refused !== undefined);
+      assert.match(JSON.stringify(refused), /evidence/);
+      assert.equal((refused as any).isError, true);
+      assert.equal(messages().length, 0);
+      await h.run("status");
+      assert.match(h.state.notes.at(-1)!, /EXECUTE · approved/);
+      release();
+      await until(() => messages().length > 0);
+      assert.ok(messages()[0]!.content.includes(evidence));
+    } finally { release(); await h.run("off"); await h.close(); }
+  });
 
 test("the review the planner gets carries what the executor ran, read from its conversation", async () => {
   const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
