@@ -3040,14 +3040,14 @@ test("a plan saved with fields the schema does not name still opens and runs on"
 
 /** A worker MCP server in this process that answers nothing while held, so a test can stop tool selection half way. */
 async function heldMcp() {
-  let gate = Promise.resolve(), open = () => {}, asked = 0, version = 0;
+  let gate = Promise.resolve(), open = () => {}, held = false, asked = 0, version = 0;
   const server = createServer((request, response) => {
     let body = "";
     request.on("data", (chunk) => { body += chunk; });
     request.on("end", async () => {
       const message = body ? JSON.parse(body) : {};
       if (message.id === undefined) { response.writeHead(request.method === "POST" ? 202 : 405).end(); return; }
-      asked++;
+      if (held) asked++;
       await gate;
       const result = message.method === "initialize" ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "held", version: "1" } }
         : message.method === "tools/list" ? { tools: [{ name: "look", inputSchema: { type: "object" } }] } : undefined;
@@ -3060,9 +3060,10 @@ async function heldMcp() {
   const write = () => writeFileSync(file, JSON.stringify({ mcpServers: { held: { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`, headers: { "x-version": String(++version) } } } }));
   write();
   return {
-    hold: () => { gate = new Promise((resolve) => { open = resolve; }); asked = 0; write(); },
+    hold: () => { gate = new Promise((resolve) => { open = resolve; }); held = true; asked = 0; write(); },
     waiting: () => asked > 0,
-    release: () => open(),
+    drop: () => rmSync(file, { force: true }),
+    release: () => { held = false; open(); },
     close: async () => { open(); rmSync(file, { force: true }); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
   };
 }
@@ -3100,21 +3101,174 @@ test("a plan recorded while an approval waits for its tools stays unapproved, ru
   }
 });
 
-test("plan mode switched off while an approval waits for its tools leaves nothing approved", async () => {
+/** Counts the executor conversations a session's runtime creates, holding each back until `gate` settles. */
+async function conversations(ctx: any, gate: Promise<void> = Promise.resolve()) {
+  const { harness } = await getDurableRuntime(ctx, "pi-orchestrator"), create = harness.createConversation.bind(harness);
+  const count = { made: 0 };
+  harness.createConversation = (async (...args: Parameters<typeof create>) => { count.made++; await gate; return create(...args); }) as typeof create;
+  return count;
+}
+
+test("plan mode switched off while an approval waits for its tools leaves nothing approved and no executor behind", async () => {
   const h = await orchestratorHarness({ autoApprove: false, executor: EXEC });
   const mcp = await heldMcp();
   try {
     await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }], executor: { tools: ["mcp__held__*"] } }, undefined, undefined, h.ctx);
+    const created = await conversations(h.ctx);
     mcp.hold();
     const failed = assert.rejects(h.run("approve"), /Plan changed while starting the executor/);
     await until(mcp.waiting);
     await h.run("off");
     mcp.release();
     await failed;
+    assert.equal(created.made, 0);
     await h.run("on");
     assert.equal(await h.blocked(), true);
     assert.equal(h.hung.started, 0);
     await h.run("approve");
     await until(() => h.hung.started === 1);
   } finally { await h.run("off"); await h.close(); await mcp.close(); }
+});
+
+const executing = (h: Awaited<ReturnType<typeof orchestratorHarness>>) => h.state.sent.filter((message) => String(message.details?.title).startsWith("Executing plan")).length;
+
+/** One plan needing a held tool server, in a mode that waits for the user's approval unless `auto`. */
+async function heldPlan(auto = false) {
+  const h = await orchestratorHarness({ autoApprove: auto, executor: EXEC });
+  const mcp = await heldMcp();
+  const ctx = h.make(`held-${crypto.randomUUID()}`, AGENT_DIR);
+  await h.start(ctx);
+  const record = () => h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }], executor: { tools: ["mcp__held__*"] } }, undefined, undefined, ctx);
+  const close = async () => { await h.run("off", ctx); await h.shutdown("quit", ctx); await h.close(); await mcp.close(); };
+  return { h, mcp, ctx, record, close };
+}
+
+test("a plan approved again, by the command or the review pane, while its start waits for tools keeps one executor", async () => {
+  const { h, mcp, ctx, record, close } = await heldPlan();
+  try {
+    await record();
+    mcp.hold();
+    const first = h.run("approve", ctx);
+    await until(mcp.waiting);
+    const pane = { ...ctx, mode: "tui", ui: { ...ctx.ui, custom: async () => "approve" } };
+    const again = [h.run("approve", ctx), h.run("review", pane)];
+    mcp.release();
+    await Promise.all([first, ...again]);
+    await until(() => h.hung.started >= 1);
+    assert.equal(h.state.notes.filter((note) => note === "Plan is already starting or running.").length, 2);
+    assert.equal(executing(h), 1);
+    assert.equal(h.hung.started, 1);
+    assert.equal(h.hung.aborted, 0);
+  } finally { await close(); }
+});
+
+test("a command approval during an automatic one leaves one executor", async () => {
+  const { h, mcp, ctx, record, close } = await heldPlan(true);
+  try {
+    // Holds the server once the plan's tools are checked, so the automatic approval is what waits.
+    const leaf = ctx.sessionManager.getLeafId;
+    ctx.sessionManager.getLeafId = () => { if (new Error().stack!.includes("runStart")) { ctx.sessionManager.getLeafId = leaf; mcp.hold(); } return leaf(); };
+    const recorded = record();
+    await until(mcp.waiting);
+    const again = h.run("approve", ctx);
+    mcp.release();
+    await Promise.all([recorded, again]);
+    await until(() => h.hung.started >= 1);
+    assert.equal(executing(h), 1);
+    assert.equal(h.hung.started, 1);
+  } finally { await close(); }
+});
+
+test("off drops a start that waits, so the plan is approved again at once and runs one executor", async () => {
+  const { h, mcp, ctx, record, close } = await heldPlan();
+  try {
+    await record();
+    mcp.hold();
+    const dropped = assert.rejects(h.run("approve", ctx), /Plan changed while starting the executor/);
+    await until(mcp.waiting);
+    await h.run("off", ctx);
+    await h.run("on", ctx);
+    const again = h.run("approve", ctx);
+    mcp.release();
+    await Promise.all([dropped, again]);
+    await until(() => h.hung.started >= 1);
+    assert.equal(executing(h), 1);
+    assert.equal(h.hung.started, 1);
+    assert.equal(h.hung.aborted, 0);
+    assert.equal(await h.blocked(ctx), false);
+  } finally { await close(); }
+});
+
+test("a start that fails, or whose session is loaded again while it waits, leaves the plan open to approval", async () => {
+  const { h, mcp, ctx, record, close } = await heldPlan();
+  try {
+    await record();
+    mcp.drop();
+    await assert.rejects(h.run("approve", ctx), /MCP server "held" has no connected tools/);
+    mcp.hold();
+    const stale = assert.rejects(h.run("approve", ctx), /Plan changed while starting the executor/);
+    await until(mcp.waiting);
+    await h.start(ctx);
+    const again = h.run("approve", ctx);
+    mcp.release();
+    await Promise.all([stale, again]);
+    await until(() => h.hung.started >= 1);
+    assert.equal(h.hung.started, 1);
+  } finally { await close(); }
+});
+
+test("a review cannot resume a plan whose approval waits for tools", async () => {
+  const { h, mcp, ctx, record, close } = await heldPlan(true);
+  try {
+    h.faux.setResponses([fauxAssistantMessage("stopped"), h.hang, h.hang, h.hang] as never);
+    await record();
+    await until(() => h.state.sent.some((message) => message.content.startsWith("[plan review]")));
+    mcp.hold();
+    const approving = h.run("approve", ctx);
+    await until(mcp.waiting);
+    await assert.rejects(h.review("resume", undefined, ctx), /already starting/);
+    mcp.release();
+    await approving;
+    await until(() => h.hung.started >= 1);
+    assert.equal(h.hung.started, 1);
+  } finally { await close(); }
+});
+
+test("a start dropped while its executor is being created does not disturb the approval that follows", async () => {
+  const { h, ctx, record, close } = await heldPlan();
+  try {
+    await record();
+    let release!: () => void;
+    const created = await conversations(ctx, new Promise<void>((resolve) => { release = resolve; }));
+    const dropped = assert.rejects(h.run("approve", ctx), /Plan changed while starting the executor/);
+    await until(() => created.made === 1);
+    await h.run("off", ctx);
+    await h.run("on", ctx);
+    const again = h.run("approve", ctx);
+    await until(() => created.made === 2);
+    release();
+    await Promise.all([dropped, again]);
+    await until(() => h.hung.started >= 1);
+    assert.equal(h.hung.started, 1);
+    assert.equal(h.hung.aborted, 0);
+    assert.equal(await h.blocked(ctx), false);
+  } finally { await close(); }
+});
+
+test("a plan recorded while another's start waits is approved at once", async () => {
+  const { h, mcp, ctx, record, close } = await heldPlan();
+  try {
+    await record();
+    mcp.hold();
+    const old = assert.rejects(h.run("approve", ctx), /Plan changed while starting the executor/);
+    await until(mcp.waiting);
+    // With tools of its own: an executor given none waits for every worker MCP server, this one included.
+    await h.tools.orchestrator_plan.execute("t", { goal: "new", steps: [{ id: "one", task: "do" }], executor: { tools: ["read"] } }, undefined, undefined, ctx);
+    await h.run("approve", ctx);
+    await until(() => h.hung.started === 1);
+    mcp.release();
+    await old;
+    assert.equal(h.hung.started, 1);
+    assert.equal(await h.blocked(ctx), false);
+  } finally { await close(); }
 });

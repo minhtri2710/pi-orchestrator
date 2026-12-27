@@ -112,6 +112,8 @@ export default function (pi: ExtensionAPI) {
   let lastReplan: ReplanNote | undefined;
   let enabled = false;
   let executionApproved = false;
+  /** The latest start of a plan's execution. It is over once it ends or plan mode is switched: a plan has one at a time. */
+  let latestStart: { plan: Plan; over: boolean } | undefined;
   /** The phase the model was last told of, by a message or by the one that started it. A change is announced once, so the prompt itself stays the same in every phase. */
   let announced: PhaseKind | undefined;
   let runtime: DurableRuntime | undefined;
@@ -482,6 +484,7 @@ export default function (pi: ExtensionAPI) {
   const setEnabled = async (value: boolean, ctx: ExtensionContext) => {
     enabled = value;
     executionApproved = false;
+    if (latestStart) latestStart.over = true;
     if (plan) plan.approved = false;
     delivery.load([]);
     endExecutor(ctx);
@@ -503,6 +506,13 @@ export default function (pi: ExtensionAPI) {
    * direct plan approved outside one.
    */
   async function startExecution(ctx: ExtensionContext, value: Plan, trigger = false) {
+    if (executionApproved || (latestStart?.plan === value && !latestStart.over)) { ctx.ui.notify("Plan is already starting or running.", "info"); return; }
+    const start = { plan: value, over: false };
+    latestStart = start;
+    try { await runStart(ctx, start, trigger); } finally { start.over = true; }
+  }
+  async function runStart(ctx: ExtensionContext, start: NonNullable<typeof latestStart>, trigger: boolean) {
+    const value = start.plan;
     const gen = generation, host = runtime;
     if (!host) throw new Error("Durable orchestrator state is not initialized");
     value.anchor = ctx.sessionManager.getLeafId();
@@ -514,7 +524,7 @@ export default function (pi: ExtensionAPI) {
     if (value.direct) {
       approvePlan(value);
       executionApproved = true; reconcileMode(); await settle(ctx);
-      if (gen !== generation || plan !== value || !enabled || !executionApproved || offBranch(ctx)) return;
+      if (gen !== generation || plan !== value || start.over || !executionApproved || offBranch(ctx)) return;
       announced = "direct";
       pi.sendMessage(
         {
@@ -530,7 +540,7 @@ export default function (pi: ExtensionAPI) {
     const { settings, label } = executorSettings(ctx, value);
     if (value.setup?.tools) settings.tools = await selectWorkerTools(value.setup.tools, getAgentDir());
     // A plan recorded or the mode switched off during that wait: nothing may be left marked approved.
-    if (gen !== generation || plan !== value || !enabled) throw new Error("Plan changed while starting the executor");
+    if (gen !== generation || plan !== value || start.over) throw new Error("Plan changed while starting the executor");
     approvePlan(value);
     const next = value.steps.find((step) => step.status === "running");
     executionApproved = true; reconcileMode();
@@ -539,13 +549,13 @@ export default function (pi: ExtensionAPI) {
       ref = await startExecutor(host, ctx.cwd, settings,
         `Execute the approved plan now. Current step: ${next?.id ?? "none"}. Record each verified step with orchestrator_step.\n\n${planText(value)}`, `plan-${value.id}`, onStep, async (tx, admitted) => {
         const state = await tx.doc(OrchestratorState);
-        if (gen !== generation || plan !== value || !enabled || !executionApproved) throw new Error("Plan changed while starting the executor");
+        if (gen !== generation || plan !== value || start.over || !executionApproved) throw new Error("Plan changed while starting the executor");
         state.plan = { ...value, executor: { ...admitted, model: label } };
       });
-    } catch (error) { if (plan === value) { advancePlan(value, "replan"); executionApproved = false; reconcileMode(); await settle(ctx); } throw error; }
+    } catch (error) { if (plan === value && latestStart === start) { advancePlan(value, "replan"); executionApproved = false; reconcileMode(); await settle(ctx); } throw error; }
     // A session that ended or reloaded meanwhile has the plan and its executor stored: the instance that opens it next owns both.
     if (gen !== generation) return;
-    if (plan !== value || !enabled || !executionApproved) { void abortExecutor(host, ref).catch(() => {}); return; }
+    if (plan !== value || start.over || !executionApproved) { void abortExecutor(host, ref).catch(() => {}); return; }
     value.executor = { ...ref, model: label };
     announced = "execute";
     // Admission already stored the approved plan. Announce it before watching a fast failure.
@@ -748,6 +758,7 @@ export default function (pi: ExtensionAPI) {
           };
         if (executionApproved || !owner.approved || owner.phase !== "review") throw refuse("There is no plan in review to resume.");
         if (!hasOpenStep(owner)) throw refuse("Nothing to resume: every step is done.");
+        if (latestStart?.plan === owner && !latestStart.over) throw refuse("The plan is already starting on an executor.");
         resumePlan(owner);
         if (!owner.executor || !runtime) { owner.phase = "review"; throw new Error("The executor is gone; approve the plan again with /orchestrator approve"); }
         delete owner.executor.asking;
