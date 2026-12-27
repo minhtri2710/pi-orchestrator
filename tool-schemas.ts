@@ -1,7 +1,8 @@
-import { Type } from "typebox";
+import { Type, type TSchema } from "typebox";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { MODEL_THINKING_LEVELS, TASK_LEVELS } from "@minhtri2710/pi-durable-shared/levels";
 import { WORKER_TOOLS_DESCRIPTION } from "@minhtri2710/pi-durable-shared/worker-tools";
+import { preview } from "./orchestrator-utils.ts";
 
 const stringEnum = <T extends readonly string[]>(values: T, options?: { description?: string }) => Type.Unsafe<T[number]>(StringEnum(values, options));
 export const EVIDENCE_MAX = 8000;
@@ -42,3 +43,27 @@ export const PlanSchema = Type.Object({
 });
 export const ReviewSchema = Type.Object({ action: stringEnum(["replan", "finish", "resume"] as const), evidence: Type.String({ minLength: 1, maxLength: 4000 }) });
 export const MessageSchema = Type.Object({ text: Type.String({ minLength: 1, maxLength: 4000 }) });
+
+const SHOWN = 5;
+const firstFew = (items: string[], separator: string) => items.slice(0, SHOWN).join(separator) + (items.length > SHOWN ? `${separator}and ${items.length - SHOWN} more` : "");
+/** Each object of `value` with keys its schema does not name: which, where, and the ones it may have. */
+function unknownKeys(schema: any, value: unknown, at: string): string[] {
+  if (Array.isArray(value)) return schema.items ? value.flatMap((item, i) => unknownKeys(schema.items, item, `${at}[${i}]`)) : [];
+  if (!schema.properties || typeof value !== "object" || value === null) return [];
+  const allowed = Object.keys(schema.properties), entries = Object.entries(value);
+  // Own names of the schema only: `constructor` or `toString` is as unknown as any other.
+  const unknown = entries.filter(([key]) => !Object.hasOwn(schema.properties, key)).map(([key]) => `"${preview(key, 40)}"`);
+  return [
+    ...(unknown.length ? [`unknown ${firstFew(unknown, ", ")}${at ? ` in ${at}` : ""} (allowed: ${allowed.join(", ")})`] : []),
+    ...entries.flatMap(([key, child]) => Object.hasOwn(schema.properties, key) ? unknownKeys(schema.properties[key], child, at ? `${at}.${key}` : key) : [])
+  ];
+}
+/**
+ * A tool's prepareArguments that refuses a key the schema does not name, rather than losing what it holds. It runs
+ * before validation, so a text sent under a wrong name is answered with the right one.
+ */
+export const onlyNamedKeys = (schema: TSchema, repair: (args: unknown) => unknown = (args) => args) => (args: unknown): any => {
+  const repaired = repair(args), problems = unknownKeys(schema, repaired, "");
+  if (problems.length) throw new Error(`Nothing was done, as these fields do not exist: ${firstFew(problems, "; ")}. Call again with the allowed fields only.`);
+  return repaired;
+};

@@ -2895,7 +2895,8 @@ test("a done step saved without evidence opens, and the review says only that no
   try {
     const ctx = h.make("no evidence", AGENT_DIR);
     await h.start(ctx);
-    await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do", evidence: "planted" }, { id: "two", task: "then", evidence: "planted" }] }, undefined, undefined, ctx);
+    assert.throws(() => h.tools.orchestrator_plan.prepareArguments({ goal: "g", steps: [{ id: "one", task: "do", evidence: "planted" }] }), /unknown "evidence" in steps\[0\]/);
+    await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }, { id: "two", task: "then" }] }, undefined, undefined, ctx);
     await complete("one", "written");
     const runtime = await getDurableRuntime(ctx, "pi-orchestrator");
     const State = defineDoc<Record<string, JsonValue>>({ kind: "orchestrator.state", version: 1, scope: "session", initial: () => ({}), checkpointWhen: () => false });
@@ -2965,4 +2966,70 @@ test("no tool result's details hold a step's evidence, and the review after them
       assert.doesNotMatch(JSON.stringify(result.details), /SECRET|"evidence"/, kind);
     }
   } finally { stop(); await h.run("off"); await h.close(); }
+});
+
+test("a field the schema does not name is refused with its name, its place and the allowed fields, shortened and limited", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    const { orchestrator_plan: plan, orchestrator_review: review, orchestrator_message: message, orchestrator_step: direct } = h.tools;
+    const good = { goal: "g", level: "easy", executor: { tools: ["read"], model: "b/run", thinking: "off" }, steps: [{ id: "one", task: "do", files: ["a"], verify: ["b"], replanIf: ["c"] }] };
+    assert.deepEqual(plan.prepareArguments(good), good);
+    const refused = (tool: any, args: object) => { try { tool.prepareArguments(args); } catch (error) { return String(error); } return "accepted"; };
+    const said = refused(plan, { ...good, goals: 1, executor: { modle: "x" }, steps: [good.steps[0], { id: "two", task: "t", verfy: ["x"] }] });
+    assert.match(said, /unknown "goals" \(allowed: goal, steps, level, executor\)/);
+    assert.match(said, /unknown "modle" in executor \(allowed: tools, model, thinking\)/);
+    assert.match(said, /unknown "verfy" in steps\[1\] \(allowed: id, task, files, verify, replanIf\)/);
+    // A nested value sent as JSON text is read before it is checked.
+    assert.match(refused(plan, { goal: "g", steps: JSON.stringify([{ id: "one", task: "t", evidence: "e" }]) }), /unknown "evidence" in steps\[0\]/);
+    for (const key of ["constructor", "toString", "__proto__"])
+      assert.ok(refused(plan, { ...good, steps: [JSON.parse(`{"id":"one","task":"t","${key}":1}`)] }).includes(`"${key}"`), key);
+    const many = refused(plan, { ...good, ...Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`k${i}` + "y".repeat(5000), 1])) });
+    assert.ok(many.length < 600 && many.includes("and 45 more"), many);
+    const objects = refused(plan, { goal: "g", steps: Array.from({ length: 30 }, (_, i) => ({ id: `s${i}`, task: "t", nope: 1 })) });
+    assert.ok(objects.length < 900 && objects.includes("and 25 more"), objects);
+    assert.match(refused(review, { action: "finish", evidence: "e", stepId: "one" }), /unknown "stepId" \(allowed: action, evidence\)/);
+    assert.match(refused(message, { text: "t", to: "x" }), /unknown "to" \(allowed: text\)/);
+    for (const tool of [direct, stepTool]) assert.match(refused(tool, { action: "replan", question: "q" }), /unknown "question" \(allowed: action, stepId, evidence\)/);
+  } finally { await h.close(); }
+});
+
+test("an executor's call with an unknown field, from a code mode script too, is refused before the step is completed", async () => {
+  const h = await orchestratorHarness({ autoApprove: true, executor: EXEC }, { defaultTools: ["codemode"] });
+  const seen: string[] = [];
+  const then = (answer: unknown) => async (context: any, options: any) => { seen.push(JSON.stringify(context.messages.at(-1))); return typeof answer === "function" ? answer(context, options) : answer; };
+  const bad = { action: "complete_step", step_id: "one", evidence: "ran it" };
+  try {
+    h.faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("orchestrator_step", bad), { stopReason: "toolUse" }),
+      then(fauxAssistantMessage(fauxToolCall("codemode", { code: `return await tools.orchestrator_step(${JSON.stringify(bad)});` }), { stopReason: "toolUse" })),
+      then(h.hang), h.hang] as never);
+    await h.plan();
+    await until(() => seen.length === 2);
+    for (const result of seen) assert.match(result, /unknown \\"step_id\\"/);
+    await h.run("status");
+    assert.match(h.state.notes.at(-1)!, /0\/1 done/);
+  } finally { await h.run("off"); await h.close(); }
+});
+
+test("a plan saved with fields the schema does not name still opens and runs on", async () => {
+  const first = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  const next = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+  try {
+    const ctx = first.make("extra keys", AGENT_DIR);
+    await first.start(ctx);
+    await planOf(first, ["one", "two"], ctx);
+    const State = defineDoc<Record<string, JsonValue>>({ kind: "orchestrator.state", version: 1, scope: "session", initial: () => ({}), checkpointWhen: () => false });
+    const runtime = await getDurableRuntime(ctx, "pi-orchestrator");
+    await runtime.harness.commit(async (tx) => { const state = await tx.doc(State) as any; state.plan.steps[0].verfy = ["x"]; state.plan.extra = 1; }, BACKGROUND_CONTEXT);
+    await first.shutdown("quit", ctx);
+    const after = next.make("extra keys", AGENT_DIR);
+    await next.start(after);
+    await next.modeOn(after);
+    await complete("one", "ran it");
+    await next.run("status", after);
+    assert.match(next.state.notes.at(-1)!, /1\/2 done/);
+  } finally {
+    const end = next.make("extra keys", AGENT_DIR);
+    await next.run("off", end); await next.shutdown("quit", end); await next.close(); await first.close();
+  }
 });

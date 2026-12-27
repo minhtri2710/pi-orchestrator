@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { afterEach } from "node:test";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import orchestrator from "./index.ts";
 import { createDelivery } from "./delivery.ts";
 import { stepHandlers } from "./executor.ts";
@@ -39,7 +39,8 @@ afterEach(async () => { for (const quit of [...live]) await quit(); });
 /** Runs as the session settles, before the orchestrator hears of it. */
 let settling: ((followUp: () => void) => Promise<unknown>) | undefined;
 
-async function open(file?: string) {
+/** `tools` are those switched on; none by default. */
+async function open(file?: string, tools?: string[]) {
   const cwd = await mkdtemp(join(AGENT, "cwd-")), dir = join(cwd, "sessions");
   await mkdir(dir, { recursive: true });
   const settingsManager = SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } });
@@ -59,7 +60,7 @@ async function open(file?: string) {
   modelRuntime.registerNativeProvider(faux.provider);
   await modelRuntime.refresh({ allowNetwork: false });
   const sessionManager = file ? SessionManager.open(file, dirname(file)) : SessionManager.create(cwd, dir);
-  const { session } = await createAgentSession({ cwd, agentDir: AGENT, modelRuntime, model: faux.getModel("a")!, thinkingLevel: "off", resourceLoader, sessionManager, settingsManager, noTools: "all" });
+  const { session } = await createAgentSession({ cwd, agentDir: AGENT, modelRuntime, model: faux.getModel("a")!, thinkingLevel: "off", resourceLoader, sessionManager, settingsManager, ...(tools ? { tools } : { noTools: "all" as const }) });
   const errors: string[] = [];
   const statuses: Record<string, string | undefined> = {}, notes: string[] = [];
   const uiContext = { setStatus: (key: string, text: string | undefined) => { statuses[key] = text; }, notify: (text: string) => { notes.push(text); }, setWidget: () => {} };
@@ -277,4 +278,17 @@ test("a message Pi put off and never ran is counted and shown, and comes on reop
   assert.match(pi.notes.at(-1)!, /Not in the session yet:\n[\s\S]*\[plan review\]/);
   await pi.quit();
   assert.equal(await reopened(pi.file), 1);
+});
+
+test("the planner reads why a plan with a misspelt field was refused, and nothing is recorded", async () => {
+  const pi = await open(undefined, ["orchestrator_plan"]);
+  const bad = { goal: "g", steps: [{ id: "one", task: "do", verfy: ["x"] }] };
+  faux.setResponses([fauxAssistantMessage(fauxToolCall("orchestrator_plan", bad), { stopReason: "toolUse" }), fauxAssistantMessage("noted")]);
+  await pi.session.prompt("/orchestrator on");
+  await pi.session.prompt("plan it");
+  const result = pi.session.messages.find((message) => message.role === "toolResult")!;
+  assert.match(JSON.stringify(result), /unknown \\"verfy\\" in steps\[0\] \(allowed: id, task, files, verify, replanIf\)/);
+  await pi.session.prompt("/orchestrator status");
+  assert.match(pi.notes.at(-1)!, /no plan yet/);
+  await pi.quit();
 });

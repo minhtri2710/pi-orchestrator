@@ -75,7 +75,7 @@ import { createGoalMode } from "./goal-mode.ts";
 import { randomUUID } from "node:crypto";
 import { createDelivery, type Pending } from "./delivery.ts";
 import { onBranch } from "@minhtri2710/pi-durable-shared/on-branch";
-import { MessageSchema, PlanSchema, ReviewSchema, StepSchema, requireEvidence } from "./tool-schemas.ts";
+import { MessageSchema, PlanSchema, ReviewSchema, StepSchema, onlyNamedKeys, requireEvidence } from "./tool-schemas.ts";
 import { ModelsView, planResult, evidenceText, planText, progress, registerRenderers } from "./views.ts";
 
 const handoffs = processState("pi-orchestrator.handoffs", () => new Map<string, ReturnType<typeof setTimeout>>());
@@ -632,7 +632,7 @@ export default function (pi: ExtensionAPI) {
         " tools for a plan that only inspects; its model with level (the least busy available model of a configured" +
         " difficulty level) or executor.model and executor.thinking.",
     parameters: PlanSchema,
-    prepareArguments: parseJsonStringArguments(PlanSchema),
+    prepareArguments: onlyNamedKeys(PlanSchema, parseJsonStringArguments(PlanSchema)),
     promptGuidelines: [DELEGATION_ROUTING],
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_plan", (value) => recordedLine(value)),
@@ -652,8 +652,7 @@ export default function (pi: ExtensionAPI) {
       const value: Plan = {
         id: `plan-${Date.now().toString(36)}`,
         goal: params.goal,
-        // Only the executor's report gives a step its evidence.
-        steps: params.steps.map(({ evidence: _, ...step }: typeof params.steps[number] & { evidence?: unknown }) => ({ ...step, status: "pending" })),
+        steps: params.steps.map((step) => ({ ...step, status: "pending" })),
         approved: false,
         phase: "plan",
         createdAt: new Date().toISOString(),
@@ -714,6 +713,7 @@ export default function (pi: ExtensionAPI) {
         " executor and discards the plan. The executor records its own steps; this tool does not complete them. A call" +
         " the plan has moved past (a stale [plan review]) returns the plan's current state and the next move.",
     parameters: ReviewSchema,
+    prepareArguments: onlyNamedKeys(ReviewSchema),
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_review", (value, args) => reviewLine(args.action, value)),
     async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -798,6 +798,7 @@ export default function (pi: ExtensionAPI) {
         " waits for an answer to its question. Use it to pass on what the user says, or to answer an [executor question]." +
         " Without a running executor it sends nothing and returns the plan's state and the next move.",
     parameters: MessageSchema,
+    prepareArguments: onlyNamedKeys(MessageSchema),
     renderCall: () => new Container(),
     renderResult: planResult("orchestrator_message", (value) => `Message sent to the executor · ${planLine(value)}`),
     async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -827,6 +828,7 @@ export default function (pi: ExtensionAPI) {
         " reports that a replan condition triggered or an assumption broke: the plan is discarded and you are back in" +
         " PLAN.",
     parameters: StepSchema,
+    prepareArguments: onlyNamedKeys(StepSchema),
     renderCall: () => new Container(),
     renderResult: planResult(STEP_TOOL, (value, args) => args.action === "replan" ? "Replan · plan discarded" : value.phase === "complete" ? `Plan finished · ${planLine(value)}` : `Step ${args.stepId ?? ""} done · ${planLine(value)}`),
     async execute(_id, params, _signal, _onUpdate, ctx) {

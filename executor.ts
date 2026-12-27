@@ -28,7 +28,7 @@ import { plain, sessionHolder } from "@minhtri2710/pi-durable-shared/status";
 import { codemodeSection as codemodeSectionFor, decodeCodemodeCalls, JUDGMENT, NO_WEAKENING, projectRulesBlock, entryText, textOf, workerAgentOptions, type WorkerAgent } from "@minhtri2710/pi-durable-shared/worker-prompts";
 import { preview } from "./orchestrator-utils.ts";
 import { getDurableRuntime, isOpen, workerCodingTools, type DurableRuntime } from "@minhtri2710/pi-durable-shared/durable-runtime";
-import { EVIDENCE_MAX, evidenceField, requireEvidence } from "./tool-schemas.ts";
+import { EVIDENCE_MAX, evidenceField, onlyNamedKeys, requireEvidence } from "./tool-schemas.ts";
 
 /**
  * The executor is a conversation of its own in the orchestrator's durable runtime, with the tools a swarm worker has.
@@ -58,6 +58,7 @@ export function dropStepHandlers(handler: StepHandler, reload: boolean) {
   }
 }
 const STEP_RETRY_MS = 1000;
+const ExecutorStepSchema = Type.Object({ action: StringEnum(["complete_step", "replan", "ask"] as const), stepId: Type.Optional(Type.String()), evidence: evidenceField("the proof for complete_step, the reason for replan, the question for ask") });
 export const stepTool = defineTool({
   name: "orchestrator_step",
   executionMode: "sequential",
@@ -67,7 +68,8 @@ export const stepTool = defineTool({
       " an assumption broke, which hands the plan back to the planner; ask sends the planner a question (in evidence)" +
       " when you need a decision or information you cannot get yourself, and you then end your turn: the answer arrives" +
       " as a new message and the plan stays approved.",
-  parameters: Type.Object({ action: StringEnum(["complete_step", "replan", "ask"] as const), stepId: Type.Optional(Type.String()), evidence: evidenceField("the proof for complete_step, the reason for replan, the question for ask") }),
+  parameters: ExecutorStepSchema,
+  prepareArguments: onlyNamedKeys(ExecutorStepSchema),
   structuredOutputSchema: Type.Object({ result: Type.String() }),
   async execute(args, api) {
     const handler = stepHandlers.get(api.conversationId);
