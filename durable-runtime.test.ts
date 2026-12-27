@@ -2717,3 +2717,84 @@ for (const [what, change] of [["gone", () => null], ["without an executor", (pla
       assert.equal(await liveRuns(t.ctx), runs);
     } finally { await t.done(); }
   });
+
+/** Instances of one session, each opened after the one before quit: only a fresh one shows what was saved. */
+function openings(id: string) {
+  const made: Awaited<ReturnType<typeof orchestratorHarness>>[] = [];
+  const open = async (config: Config = { autoApprove: true, executor: EXEC }) => {
+    const h = await orchestratorHarness(config);
+    made.push(h);
+    const ctx = h.make(id, AGENT_DIR);
+    await h.start(ctx);
+    await h.modeOn(ctx);
+    return { h, ctx, quit: () => h.shutdown("quit", ctx), status: async () => { await h.run("status", ctx); return h.state.notes.at(-1)!; } };
+  };
+  const done = async () => { const last = await open(); await last.h.run("off", last.ctx); await last.quit(); for (const h of made) await h.close(); };
+  return { open, done };
+}
+const twoStepPlan = ({ h, ctx }: { h: Awaited<ReturnType<typeof orchestratorHarness>>; ctx: any }) =>
+  h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }, { id: "two", task: "then" }] }, undefined, undefined, ctx);
+
+test("a plan finished after it was opened again does not come back in review", async () => {
+  const session = openings("finished after opening");
+  try {
+    const first = await session.open();
+    await twoStepPlan(first);
+    await until(() => first.h.hung.started === 1);
+    await step({ action: "complete_step", stepId: "one", evidence: "e" });
+    await step({ action: "complete_step", stepId: "two", evidence: "e" });
+    await first.quit();
+    const second = await session.open();
+    await second.h.review("finish", undefined, second.ctx);
+    await second.quit();
+    assert.match(await (await session.open()).status(), /^COMPLETE/);
+  } finally { await session.done(); }
+});
+
+test("an approval taken back at opening stays taken back, also once auto-approval is turned on", async () => {
+  const session = openings("approval taken back"), gated: Config = { autoApprove: false, executor: EXEC };
+  try {
+    const first = await session.open(gated);
+    await first.h.run("on", first.ctx);
+    await twoStepPlan(first);
+    await first.h.run("approve", first.ctx);
+    await until(() => first.h.hung.started === 1);
+    await first.quit();
+    const second = await session.open(gated);
+    assert.match(await second.status(), /approval required/);
+    await second.quit();
+    const third = await session.open();
+    assert.match(await third.status(), /approval required/);
+    assert.equal(third.h.hung.started, 0, "no executor runs without a new approval");
+  } finally { await session.done(); }
+});
+
+test("a question asked after a plan was opened again is still open at the next opening", async () => {
+  const session = openings("asked after opening");
+  try {
+    const first = await session.open();
+    await twoStepPlan(first);
+    await until(() => first.h.hung.started === 1);
+    await first.quit();
+    const second = await session.open();
+    await step({ action: "ask", evidence: "which port?" });
+    await second.quit();
+    const third = await session.open();
+    const State = defineDoc<Record<string, JsonValue>>({ kind: "orchestrator.state", version: 1, scope: "session", initial: () => ({}), checkpointWhen: () => false });
+    const { harness } = await getDurableRuntime(third.ctx, "pi-orchestrator");
+    assert.equal(((await harness.snapshot(State, BACKGROUND_CONTEXT))!.plan as any).executor.asking, true);
+  } finally { await session.done(); }
+});
+
+test("a step of a directly run plan done after it was opened again is still done at the next opening", async () => {
+  const session = openings("direct after opening"), direct: Config = { autoApprove: true };
+  try {
+    const first = await session.open(direct);
+    await twoStepPlan(first);
+    await first.quit();
+    const second = await session.open(direct);
+    await second.h.tools.orchestrator_step.execute("t", { action: "complete_step", stepId: "one", evidence: "e" }, undefined, undefined, second.ctx);
+    await second.quit();
+    assert.match(await (await session.open(direct)).status(), /1\/2 done/);
+  } finally { await session.done(); }
+});
