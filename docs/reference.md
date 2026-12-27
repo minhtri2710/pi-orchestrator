@@ -167,6 +167,7 @@ It ends when:
 
 - Pi states that the goal is met, with evidence;
 - you stop the run or type `/goal off`;
+- a run ends in a model error that Pi's own retries did not get past, and you are told the error;
 - the 20 checks are used up;
 - you change session, move to another point with `/tree`, reload or close Pi.
 

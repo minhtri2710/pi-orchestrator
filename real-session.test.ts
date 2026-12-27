@@ -23,7 +23,10 @@ const until = async (done: () => boolean) => { for (let i = 0; i < 800 && !done(
 const faux = fauxProvider({ provider: "faux", models: [{ id: "a" }, { id: "b" }] });
 /** Ends the planner's turn in progress with an answer; while unset, the planner answers at once. */
 let holding = false, release: (() => void) | undefined;
+/** While set, every run of the planner ends in this provider error. */
+let failing: string | undefined, failed = 0;
 const respond = (_context: unknown, options: { signal?: AbortSignal } | undefined, _state: unknown, model: { id: string }) => {
+  if (model.id === "a" && failing) { failed++; return fauxAssistantMessage("", { stopReason: "error", errorMessage: failing }); }
   if (model.id === "a" && !holding) return fauxAssistantMessage("ok");
   return new Promise<ReturnType<typeof fauxAssistantMessage>>((resolve, reject) => {
     const stop = () => reject(new Error("aborted"));
@@ -31,7 +34,8 @@ const respond = (_context: unknown, options: { signal?: AbortSignal } | undefine
     if (model.id === "a") release = () => resolve(fauxAssistantMessage("answered"));
   });
 };
-faux.setResponses(Array(500).fill(respond) as never);
+const answerAsUsual = () => faux.setResponses(Array(500).fill(respond) as never);
+answerAsUsual();
 
 /** Sessions not yet quit: a failed test must not leave one holding the process open. */
 const live = new Set<() => Promise<void>>();
@@ -290,5 +294,19 @@ test("the planner reads why a plan with a misspelt field was refused, and nothin
   assert.match(JSON.stringify(result), /unknown \\"verfy\\" in steps\[0\] \(allowed: id, task, files, verify, replanIf\)/);
   await pi.session.prompt("/orchestrator status");
   assert.match(pi.notes.at(-1)!, /no plan yet/);
+  await pi.quit();
+  answerAsUsual();
+});
+
+test("a goal whose run ends in a provider error stops and tells the user the error", async () => {
+  const pi = await open();
+  failing = "400 the request was refused"; failed = 0;
+  try {
+    await pi.session.prompt("/goal make it work");
+    await until(() => pi.notes.some((note) => note.startsWith("Goal mode ended")) || pi.notes.some((note) => note.startsWith("Goal mode stopped")));
+    assert.match(pi.notes.at(-1)!, /Goal mode ended: .*400 the request was refused/);
+    assert.equal(failed, 1);
+    assert.equal(pi.statuses["pi-orchestrator-goal"], undefined);
+  } finally { failing = undefined; }
   await pi.quit();
 });

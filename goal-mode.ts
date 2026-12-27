@@ -9,7 +9,7 @@ export function createGoalMode(pi: ExtensionAPI, executorIsWorking: () => boolea
    * In memory only: it belongs to this session's live conversation, so a session switch, a /tree move, a reload or
    * quitting ends it.
    */
-  let goal: { task: string; rounds: number; marked: boolean; blocked: boolean } | undefined;
+  let goal: { task: string; rounds: number; marked: boolean; blocked: boolean; error?: string } | undefined;
   const GOAL_STATUS = "pi-orchestrator-goal";
   const goalStatus = (ctx: ExtensionContext) => ctx.ui.setStatus(GOAL_STATUS, goal ? `goal · ${goal.rounds ? `audit ${goal.rounds}/${GOAL_MAX_ROUNDS} · ` : ""}${brief(goal.task, 40)}` : undefined);
   const endGoal = (ctx: ExtensionContext, note?: string, level: "info" | "warning" = "info") => { if (!goal) return; goal = undefined; goalStatus(ctx); if (note) ctx.ui.notify(note, level); };
@@ -24,11 +24,17 @@ export function createGoalMode(pi: ExtensionAPI, executorIsWorking: () => boolea
   const leaveBranch = (ctx: ExtensionContext) => endGoal(ctx, "Goal mode ended: you moved to another branch.");
 
   function registerEvents() {
-    pi.on("agent_end", (event) => { if (!goal) return; const text = lastAssistantText(event.messages); goal.marked = goalMarked(text); goal.blocked = goalBlocked(text); });
+    pi.on("agent_end", (event) => {
+      if (!goal) return;
+      const text = lastAssistantText(event.messages), last = event.messages.findLast((message) => message.role === "assistant");
+      goal.marked = goalMarked(text); goal.blocked = goalBlocked(text);
+      goal.error = last?.stopReason === "error" ? last.errorMessage || "unknown error" : undefined;
+    });
     /**
      * A run that settles with the goal not marked met gets an audit-and-continue prompt, up to GOAL_MAX_ROUNDS; one marked
      * blocked waits for the user, whose next message starts the next run. An aborted
-     * run ends goal mode: the user stopped it. While a separate executor runs a plan, the planner's turns end by design and
+     * run ends goal mode: the user stopped it. So does one that settles on a model error, as an audit would only meet it
+     * again; Pi has made its own retries by then. While a separate executor runs a plan, the planner's turns end by design and
      * its review message starts the next one, so no prompt is sent then.
      */
     pi.on("agent_settled", (event, ctx) => {
@@ -37,6 +43,7 @@ export function createGoalMode(pi: ExtensionAPI, executorIsWorking: () => boolea
       if (goal.marked) { endGoal(ctx, `Goal complete: ${brief(goal.task, 80)}`); return; }
       if (goal.blocked) return;
       if (executorIsWorking()) return;
+      if (goal.error) { endGoal(ctx, `Goal mode ended: the run failed: ${brief(plain(goal.error), 200)}. Set it again with /goal to go on.`, "warning"); return; }
       if (goal.rounds >= GOAL_MAX_ROUNDS) { endGoal(ctx, `Goal mode stopped after ${GOAL_MAX_ROUNDS} audits without GOAL_COMPLETE; set it again with /goal to go on.`, "warning"); return; }
       goal.rounds++;
       goalStatus(ctx);
