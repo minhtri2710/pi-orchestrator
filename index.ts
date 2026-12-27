@@ -610,7 +610,15 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_settled", (event, ctx) => { delivery.settled(ctx, event.aborted); });
   pi.on("model_select", () => { announced = undefined; });
   registerRenderers(pi);
-  pi.registerTool({
+  /** Registers a tool that returns the plan: its result's details, which the session file keeps, leave out the steps' evidence. */
+  const registerPlanTool: ExtensionAPI["registerTool"] = (tool) => pi.registerTool({
+    ...tool,
+    async execute(...args) {
+      const result = await tool.execute(...args), value = result.details as Plan | undefined;
+      return value?.steps ? { ...result, details: { ...value, steps: value.steps.map(({ evidence: _, ...step }) => step) } as typeof result.details } : result;
+    }
+  });
+  registerPlanTool({
     name: "orchestrator_plan", label: "Orchestrator Plan", exposure: "model-only", executionMode: "sequential",
     promptSnippet: "Record a plan for changes while orchestrator plan mode is on",
     description:
@@ -694,7 +702,7 @@ export default function (pi: ExtensionAPI) {
       };
     },
   });
-  pi.registerTool({
+  registerPlanTool({
     name: "orchestrator_review",
     label: "Orchestrator Review",
     exposure: "model-only",
@@ -779,7 +787,7 @@ export default function (pi: ExtensionAPI) {
       return { content: [{ type: "text", text: `${progress(owner)}\n\nEvidence: ${params.evidence}` }], details: structuredClone(owner) };
     },
   });
-  pi.registerTool({
+  registerPlanTool({
     name: "orchestrator_message",
     label: "Orchestrator Message",
     exposure: "model-only",
@@ -807,7 +815,7 @@ export default function (pi: ExtensionAPI) {
       return { content: [{ type: "text", text: "Sent. The executor carries on; its steps appear in the checklist." }], details: structuredClone(owner) };
     },
   });
-  pi.registerTool({
+  registerPlanTool({
     name: STEP_TOOL,
     label: "Orchestrator Step",
     exposure: "model-only",
