@@ -418,7 +418,8 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     const next = await openRuntime(ctx);
-    const saved = await next.harness.snapshot(OrchestratorState, BACKGROUND_CONTEXT);
+    // A copy: the plan is changed in place, and a change made to the store's own snapshot is not saved.
+    const saved = structuredClone(await next.harness.snapshot(OrchestratorState, BACKGROUND_CONTEXT));
     if (gen !== generation) {
       // A reload keeps the session, and the instance that follows has adopted this very runtime: closing it would end its executor.
       const id = ctx.sessionManager.getSessionId();

@@ -1644,6 +1644,30 @@ test("executor admission survives a crash before the execution announcement fini
   } finally { await h.run("off"); await h.close(); }
 });
 
+for (const reason of ["quit", "reload"] as const)
+  test(`a step completed after a plan was opened again (${reason}) is still done at the next opening`, async () => {
+    const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+    const second = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+    const third = await orchestratorHarness({ autoApprove: true, executor: EXEC });
+    const id = "opened again " + reason;
+    const open = async (instance: typeof h) => { const ctx = instance.make(id, AGENT_DIR); await instance.start(ctx); await instance.modeOn(ctx); return ctx; };
+    try {
+      const first = await open(h);
+      await h.tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }, { id: "two", task: "then" }] }, undefined, undefined, first);
+      await until(() => h.hung.started === 1);
+      await h.shutdown(reason, first);
+      const next = await open(second);
+      await step({ action: "complete_step", stepId: "one", evidence: "ran it" });
+      await second.shutdown("quit", next);
+      const last = await open(third);
+      await third.run("status", last);
+      assert.match(third.state.notes.at(-1)!, /1\/2 done[\s\S]*two: then/);
+    } finally {
+      const end = third.make(id, AGENT_DIR);
+      await third.run("off", end); await third.shutdown("quit", end); await third.close(); await second.close(); await h.close();
+    }
+  });
+
 test("a reload lets the next instance adopt the executor but closes an abandoned runtime", async (t) => {
   const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
   try {
