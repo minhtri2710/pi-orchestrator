@@ -3307,6 +3307,7 @@ test("an automatic approval that comes second does not tell the planner the plan
     assert.equal(h.hung.started, 0);
     assert.doesNotMatch(result.content[0].text, /Auto-approved|The executor runs it/);
     assert.match(result.content[0].text, /this call started nothing/);
+    assert.match(result.content[0].text, /your next turn says it awaits approval/);
   } finally { await close(); }
 });
 
@@ -3333,5 +3334,47 @@ test("an executor whose plan was approved again after its run was admitted is st
     await until(() => h.hung.started === 2 && h.hung.aborted === 1);
     assert.equal(executing(h), 1);
     assert.equal(await h.blocked(ctx), false);
+  } finally { await close(); }
+});
+
+/** What the planner's next turn is told on top of the prompt. */
+async function toldNext(h: Awaited<ReturnType<typeof orchestratorHarness>>, ctx: any): Promise<string | undefined> {
+  return (await h.handlers.before_agent_start({ systemPromptOptions: { sections: {} } }, ctx))?.message?.content;
+}
+
+test("a start that fails, at tool selection or at the executor, is told to the planner once, on its next turn", async () => {
+  const { h, mcp, ctx, record, close } = await heldPlan();
+  try {
+    await record();
+    await toldNext(h, ctx);
+    for (const fail of ["tools", "executor"]) {
+      if (fail === "tools") mcp.drop();
+      else {
+        mcp.hold(); mcp.release();
+        const { harness } = await getDurableRuntime(ctx, "pi-orchestrator");
+        harness.createConversation = (async () => { throw new Error("no conversation"); }) as typeof harness.createConversation;
+      }
+      const sent = h.state.sent.length;
+      await assert.rejects(h.run("approve", ctx), fail === "tools" ? /no connected tools/ : /no conversation/);
+      assert.equal(h.state.sent.length, sent, "no turn is started");
+      assert.match((await toldNext(h, ctx))!, /^\[orchestrator phase\][\s\S]*awaits approval/, fail);
+      assert.equal(await toldNext(h, ctx), undefined, fail);
+    }
+  } finally { await close(); }
+});
+
+test("a start dropped by off that ends after its successor runs does not tell the planner the phase again", async () => {
+  const { h, mcp, ctx, record, close } = await heldPlan();
+  try {
+    await record();
+    mcp.hold();
+    const dropped = assert.rejects(h.run("approve", ctx), /Plan changed while starting the executor/);
+    await until(mcp.waiting);
+    await h.run("off", ctx);
+    await h.run("on", ctx);
+    const again = h.run("approve", ctx);
+    mcp.release();
+    await Promise.all([dropped, again]);
+    assert.equal(await toldNext(h, ctx), undefined);
   } finally { await close(); }
 });

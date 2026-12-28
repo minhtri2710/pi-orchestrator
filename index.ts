@@ -511,7 +511,10 @@ export default function (pi: ExtensionAPI) {
     if (executionApproved || (latestStart?.plan === value && !latestStart.over)) { ctx.ui.notify(ALREADY_STARTED, "info"); return false; }
     const start = { plan: value, over: false };
     latestStart = start;
-    try { await runStart(ctx, start, trigger); } finally { start.over = true; }
+    try { await runStart(ctx, start, trigger); }
+    // The planner may be waiting for this start: its next turn is told the phase again, unless a newer start or plan took over.
+    catch (error) { if (latestStart === start && plan === value) announced = undefined; throw error; }
+    finally { start.over = true; }
     return true;
   }
   async function runStart(ctx: ExtensionContext, start: NonNullable<typeof latestStart>, trigger: boolean) {
@@ -695,7 +698,7 @@ export default function (pi: ExtensionAPI) {
           content: [
             {
               type: "text",
-              text: `Plan ${value.id} recorded (${value.steps.length} steps).\n\nAnother approval of it came first, so this call started nothing and cannot say whether it runs. Do not execute it unless a message tells you to.`
+              text: `Plan ${value.id} recorded (${value.steps.length} steps).\n\nAnother approval of it came first, so this call started nothing and cannot say whether it runs. If it does, a message tells you; if that start fails, your next turn says it awaits approval. Do not execute it unless a message tells you to.`
             }
           ],
           details: structuredClone(value)
