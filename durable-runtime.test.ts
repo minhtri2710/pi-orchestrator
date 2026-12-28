@@ -3310,3 +3310,28 @@ test("an automatic approval that comes second does not tell the planner the plan
   } finally { await close(); }
 });
 
+test("an executor whose plan was approved again after its run was admitted is stopped, not followed", async () => {
+  const { h, ctx, record, close } = await heldPlan();
+  try {
+    await record();
+    const { harness } = await getDurableRuntime(ctx, "pi-orchestrator"), create = harness.createConversation.bind(harness);
+    let release!: () => void, admitted = false, held = false;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    // Holds the first start after its commit, so what follows reaches it with its executor already running.
+    harness.createConversation = (async (...args: Parameters<typeof create>) => {
+      const conversation = await create(...args), commit = conversation.commit.bind(conversation);
+      if (!held) { held = true; conversation.commit = (async (...inner: Parameters<typeof commit>) => { const done = await commit(...inner); admitted = true; await gate; return done; }) as typeof commit; }
+      return conversation;
+    }) as typeof create;
+    const first = h.run("approve", ctx);
+    await until(() => admitted);
+    await h.run("off", ctx);
+    await h.run("on", ctx);
+    await h.run("approve", ctx);
+    release();
+    await first;
+    await until(() => h.hung.started === 2 && h.hung.aborted === 1);
+    assert.equal(executing(h), 1);
+    assert.equal(await h.blocked(ctx), false);
+  } finally { await close(); }
+});
