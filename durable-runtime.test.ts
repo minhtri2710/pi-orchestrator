@@ -3438,3 +3438,33 @@ test("off and on after an executor's run was admitted leaves the planner told th
   } finally { await close(); }
 });
 
+test("a direct start that cannot be saved leaves the plan awaiting approval, shows the first error and tells the planner once", async () => {
+  const { h, ctx, harness, close } = await directPlan();
+  try {
+    const commit = harness.commit.bind(harness);
+    let failures = 0;
+    // Every save fails, the one that undoes the approval included.
+    harness.commit = (async (...args: Parameters<typeof commit>) => { if (new Error().stack!.includes("saveState")) throw new Error(`disk full ${++failures}`); return commit(...args); }) as typeof commit;
+    const sent = h.state.sent.length;
+    await assert.rejects(h.run("approve", ctx), /disk full 1$/);
+    harness.commit = commit;
+    assert.equal(h.state.sent.length, sent);
+    assert.match((await toldNext(h, ctx))!, /^\[orchestrator phase\][\s\S]*awaits approval/);
+    assert.equal(await toldNext(h, ctx), undefined);
+    await h.run("approve", ctx);
+    assert.equal(h.state.sent.length, sent + 1);
+  } finally { await close(); }
+});
+
+test("an executor start that fails and cannot be saved as failed still shows why it failed", async () => {
+  const { h, ctx, record, close } = await heldPlan();
+  try {
+    await record();
+    const { harness } = await getDurableRuntime(ctx, "pi-orchestrator"), commit = harness.commit.bind(harness);
+    harness.createConversation = (async () => { throw new Error("no conversation"); }) as typeof harness.createConversation;
+    harness.commit = (async (...args: Parameters<typeof commit>) => { if (new Error().stack!.includes("saveState")) throw new Error("disk full"); return commit(...args); }) as typeof commit;
+    await assert.rejects(h.run("approve", ctx), /no conversation/);
+    harness.commit = commit;
+    assert.match((await toldNext(h, ctx))!, /awaits approval/);
+  } finally { await close(); }
+});

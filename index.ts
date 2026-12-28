@@ -524,6 +524,12 @@ export default function (pi: ExtensionAPI) {
     const gen = generation, host = runtime;
     if (!host) throw new Error("Durable orchestrator state is not initialized");
     value.anchor = ctx.sessionManager.getLeafId();
+    // Takes a failed start's approval back. A save that fails here too must not hide why the start failed.
+    const undo = async () => {
+      if (plan !== value || latestStart !== start) return;
+      advancePlan(value, "replan"); executionApproved = false; reconcileMode();
+      await settle(ctx).catch((error) => console.error("pi-orchestrator: failed to save the plan after a failed start:", error instanceof Error ? error.message : String(error)));
+    };
     if (value.phase === "plan")
       value.direct = runsDirect(
         planRole(value, config.executor),
@@ -531,7 +537,8 @@ export default function (pi: ExtensionAPI) {
         (level) => ctx.model ? clampThinkingLevel(ctx.model, level) : level);
     if (value.direct) {
       approvePlan(value);
-      executionApproved = true; reconcileMode(); await settle(ctx);
+      executionApproved = true; reconcileMode();
+      try { await settle(ctx); } catch (error) { await undo(); throw error; }
       if (gen !== generation || plan !== value || start.over || !executionApproved || offBranch(ctx)) return;
       announced = "direct";
       pi.sendMessage(
@@ -560,7 +567,7 @@ export default function (pi: ExtensionAPI) {
         if (gen !== generation || plan !== value || start.over || !executionApproved) throw new Error("Plan changed while starting the executor");
         state.plan = { ...value, executor: { ...admitted, model: label } };
       });
-    } catch (error) { if (plan === value && latestStart === start) { advancePlan(value, "replan"); executionApproved = false; reconcileMode(); await settle(ctx); } throw error; }
+    } catch (error) { await undo(); throw error; }
     // A session that ended or reloaded meanwhile has the plan and its executor stored: the instance that opens it next owns both.
     if (gen !== generation) return;
     if (plan !== value || start.over || !executionApproved) { void abortExecutor(host, ref).catch(() => {}); return; }
