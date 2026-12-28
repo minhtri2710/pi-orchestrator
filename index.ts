@@ -514,8 +514,9 @@ export default function (pi: ExtensionAPI) {
     const start = { plan: value, over: false };
     latestStart = start;
     try { await runStart(ctx, start, trigger); }
-    // The planner may be waiting for this start: its next turn is told the phase again, unless a newer start or plan took over.
-    catch (error) { if (latestStart === start && plan === value) announced = undefined; throw error; }
+    // The planner may be waiting for this start: its next turn is told the phase again, unless a newer start or plan took over,
+    // or plan mode was switched, which has seen to that itself.
+    catch (error) { if (latestStart === start && !start.over && plan === value) announced = undefined; throw error; }
     finally { start.over = true; }
     return true;
   }

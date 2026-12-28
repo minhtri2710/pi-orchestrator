@@ -3468,3 +3468,38 @@ test("an executor start that fails and cannot be saved as failed still shows why
     assert.match((await toldNext(h, ctx))!, /awaits approval/);
   } finally { await close(); }
 });
+
+test("a dropped start that fails after the planner heard the phase does not tell it again", async () => {
+  const { h, mcp, ctx, record, close } = await heldPlan();
+  try {
+    await record();
+    await toldNext(h, ctx);
+    mcp.hold();
+    const dropped = assert.rejects(h.run("approve", ctx), /Plan changed while starting the executor/);
+    await until(mcp.waiting);
+    await h.run("off", ctx);
+    await h.run("on", ctx);
+    assert.match((await toldNext(h, ctx))!, /awaits approval/);
+    mcp.release();
+    await dropped;
+    assert.equal(await toldNext(h, ctx), undefined);
+  } finally { await close(); }
+});
+
+test("a dropped direct start whose save fails after the planner heard the phase does not tell it again", async () => {
+  const { h, ctx, harness, close } = await directPlan();
+  try {
+    const commit = harness.commit.bind(harness);
+    let release!: () => void, held = false;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    harness.commit = (async (...args: Parameters<typeof commit>) => { if (!held && new Error().stack!.includes("saveState")) { held = true; await gate; throw new Error("disk full"); } return commit(...args); }) as typeof commit;
+    const dropped = assert.rejects(h.run("approve", ctx), /disk full/);
+    await until(() => held);
+    await h.run("off", ctx);
+    await h.run("on", ctx);
+    assert.match((await toldNext(h, ctx))!, /awaits approval/);
+    release();
+    await dropped;
+    assert.equal(await toldNext(h, ctx), undefined);
+  } finally { await close(); }
+});
