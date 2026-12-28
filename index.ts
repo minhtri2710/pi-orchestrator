@@ -486,6 +486,8 @@ export default function (pi: ExtensionAPI) {
   const setEnabled = async (value: boolean, ctx: ExtensionContext) => {
     enabled = value;
     executionApproved = false;
+    // A start this drops may end without an error: the planner's next turn is told the phase again.
+    announced = undefined;
     if (latestStart) latestStart.over = true;
     if (plan) plan.approved = false;
     delivery.load([]);

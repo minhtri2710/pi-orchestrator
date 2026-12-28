@@ -3382,3 +3382,59 @@ test("a start dropped by off that ends after its successor runs does not tell th
     assert.equal(await toldNext(h, ctx), undefined);
   } finally { await close(); }
 });
+
+/** A plan that runs in the session itself, waiting for approval, with the planner told of it. */
+async function directPlan() {
+  const h = await orchestratorHarness({ autoApprove: false });
+  const ctx = h.make(`direct-${crypto.randomUUID()}`, AGENT_DIR);
+  await h.start(ctx);
+  await h.run("on", ctx);
+  await h.plan(ctx);
+  await toldNext(h, ctx);
+  const { harness } = await getDurableRuntime(ctx, "pi-orchestrator");
+  const close = async () => { await h.run("off", ctx); await h.shutdown("quit", ctx); await h.close(); };
+  return { h, ctx, harness, close };
+}
+
+test("off and on while a direct start is being saved leaves the planner told that the plan awaits approval", async () => {
+  const { h, ctx, harness, close } = await directPlan();
+  try {
+    const commit = harness.commit.bind(harness);
+    let release!: () => void, held = false;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    harness.commit = (async (...args: Parameters<typeof commit>) => { if (!held && new Error().stack!.includes("saveState")) { held = true; await gate; } return commit(...args); }) as typeof commit;
+    const approving = h.run("approve", ctx);
+    await until(() => held);
+    await h.run("off", ctx);
+    await h.run("on", ctx);
+    release();
+    await approving;
+    assert.match((await toldNext(h, ctx))!, /awaits approval/);
+    assert.equal(await toldNext(h, ctx), undefined);
+  } finally { await close(); }
+});
+
+test("off and on after an executor's run was admitted leaves the planner told that the plan awaits approval", async () => {
+  const { h, ctx, record, close } = await heldPlan();
+  try {
+    await record();
+    await toldNext(h, ctx);
+    const { harness } = await getDurableRuntime(ctx, "pi-orchestrator"), create = harness.createConversation.bind(harness);
+    let release!: () => void, admitted = false;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    harness.createConversation = (async (...args: Parameters<typeof create>) => {
+      const conversation = await create(...args), commit = conversation.commit.bind(conversation);
+      conversation.commit = (async (...inner: Parameters<typeof commit>) => { const done = await commit(...inner); admitted = true; await gate; return done; }) as typeof commit;
+      return conversation;
+    }) as typeof create;
+    const approving = h.run("approve", ctx);
+    await until(() => admitted);
+    await h.run("off", ctx);
+    await h.run("on", ctx);
+    release();
+    await approving;
+    assert.match((await toldNext(h, ctx))!, /awaits approval/);
+    assert.equal(await toldNext(h, ctx), undefined);
+  } finally { await close(); }
+});
+
