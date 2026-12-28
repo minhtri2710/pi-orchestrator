@@ -505,13 +505,14 @@ export default function (pi: ExtensionAPI) {
    * Approves the plan and runs it. The first approval decides where, and the plan keeps it across restarts: directly in
    * this session when the executor would be the session's own model and thinking level, else on its executor, a
    * conversation of its own, so this session keeps its model, its tools and its prompt. `trigger` starts a turn for a
-   * direct plan approved outside one.
+   * direct plan approved outside one. False: the plan was already starting or running, so this call did nothing.
    */
   async function startExecution(ctx: ExtensionContext, value: Plan, trigger = false) {
-    if (executionApproved || (latestStart?.plan === value && !latestStart.over)) { ctx.ui.notify(ALREADY_STARTED, "info"); return; }
+    if (executionApproved || (latestStart?.plan === value && !latestStart.over)) { ctx.ui.notify(ALREADY_STARTED, "info"); return false; }
     const start = { plan: value, over: false };
     latestStart = start;
     try { await runStart(ctx, start, trigger); } finally { start.over = true; }
+    return true;
   }
   async function runStart(ctx: ExtensionContext, start: NonNullable<typeof latestStart>, trigger: boolean) {
     const value = start.plan;
@@ -689,7 +690,16 @@ export default function (pi: ExtensionAPI) {
           details: structuredClone(value)
         };
       if (plan !== value || !enabled) throw new Error("The plan was replaced or plan mode ended while it was being recorded; record it again.");
-      await startExecution(ctx, value);
+      if (!await startExecution(ctx, value))
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Plan ${value.id} recorded (${value.steps.length} steps).\n\nAnother approval of it came first, so this call started nothing and cannot say whether it runs. Do not execute it unless a message tells you to.`
+            }
+          ],
+          details: structuredClone(value)
+        };
       if (value.direct)
         return {
           content: [

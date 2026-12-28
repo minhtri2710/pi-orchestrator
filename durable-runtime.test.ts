@@ -3289,3 +3289,24 @@ test("a second approval is answered in the same words while the plan starts and 
   } finally { await close(); }
 });
 
+test("an automatic approval that comes second does not tell the planner the plan runs", async () => {
+  const { h, mcp, ctx, record, close } = await heldPlan(true);
+  try {
+    // The command arrives while the recorded plan is being saved, and its start then fails.
+    let approving: Promise<unknown> | undefined;
+    const status = ctx.ui.setStatus;
+    ctx.ui.setStatus = (...args: Parameters<typeof status>) => {
+      if (!approving && new Error().stack!.includes("settle")) { mcp.hold(); approving = h.run("approve", ctx); approving!.catch(() => {}); }
+      return status(...args);
+    };
+    const result = await record();
+    await until(mcp.waiting);
+    await h.run("off", ctx);
+    mcp.release();
+    await assert.rejects(approving!, /Plan changed while starting the executor/);
+    assert.equal(h.hung.started, 0);
+    assert.doesNotMatch(result.content[0].text, /Auto-approved|The executor runs it/);
+    assert.match(result.content[0].text, /this call started nothing/);
+  } finally { await close(); }
+});
+
