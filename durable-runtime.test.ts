@@ -3364,17 +3364,21 @@ test("a start that fails, at tool selection or at the executor, is told to the p
 });
 
 test("a start dropped by off that ends after its successor runs does not tell the planner the phase again", async () => {
-  const { h, mcp, ctx, record, close } = await heldPlan();
+  const { h, ctx, record, close } = await heldPlan();
   try {
     await record();
-    mcp.hold();
+    const { harness } = await getDurableRuntime(ctx, "pi-orchestrator"), create = harness.createConversation.bind(harness);
+    let release!: () => void, made = 0;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    // Holds only the first start, so it ends after the second one has announced its executor.
+    harness.createConversation = (async (...args: Parameters<typeof create>) => { if (made++ === 0) await gate; return create(...args); }) as typeof create;
     const dropped = assert.rejects(h.run("approve", ctx), /Plan changed while starting the executor/);
-    await until(mcp.waiting);
+    await until(() => made === 1);
     await h.run("off", ctx);
     await h.run("on", ctx);
-    const again = h.run("approve", ctx);
-    mcp.release();
-    await Promise.all([dropped, again]);
+    await h.run("approve", ctx);
+    release();
+    await dropped;
     assert.equal(await toldNext(h, ctx), undefined);
   } finally { await close(); }
 });
