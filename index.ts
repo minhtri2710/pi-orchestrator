@@ -105,6 +105,8 @@ function noteReplan(reason: string, anchor: string | null | undefined): ReplanNo
   const clean = plain(reason).replace(/\s+/g, " ").trim();
   return { reason: clean.length > REPLAN_REASON_MAX ? `${clean.slice(0, REPLAN_REASON_MAX - 1)}…` : clean, at: new Date().toISOString(), anchor: anchor ?? null };
 }
+const ALREADY_STARTED = "Plan is already starting or running.";
+
 export default function (pi: ExtensionAPI) {
   // Worker warming and the code mode budget read this instance's Pi settings; Pi's MCP changes reach the worker connections.
   configureWorkerHost(pi);
@@ -506,7 +508,7 @@ export default function (pi: ExtensionAPI) {
    * direct plan approved outside one.
    */
   async function startExecution(ctx: ExtensionContext, value: Plan, trigger = false) {
-    if (executionApproved || (latestStart?.plan === value && !latestStart.over)) { ctx.ui.notify("Plan is already starting or running.", "info"); return; }
+    if (executionApproved || (latestStart?.plan === value && !latestStart.over)) { ctx.ui.notify(ALREADY_STARTED, "info"); return; }
     const start = { plan: value, over: false };
     latestStart = start;
     try { await runStart(ctx, start, trigger); } finally { start.over = true; }
@@ -944,7 +946,7 @@ export default function (pi: ExtensionAPI) {
       }
       if (action === "approve") {
         if (!plan || !enabled) { ctx.ui.notify("Enable orchestrator mode and create a plan first.", "warning"); return; }
-        if (executionApproved) { ctx.ui.notify("Plan is already executing.", "info"); return; }
+        if (executionApproved) { ctx.ui.notify(ALREADY_STARTED, "info"); return; }
         if (!hasOpenStep(plan)) {
           // Approval does not outlive a reload or /orchestrator off: a plan whose steps are all done is handed back to the planner, which finishes or replans it.
           if (plan.phase === "review" && !plan.approved) { plan.approved = true; reconcileMode(); await settle(ctx); ctx.ui.notify("Plan is back with the planner for review: orchestrator_review(finish), or replan.", "info"); return; }

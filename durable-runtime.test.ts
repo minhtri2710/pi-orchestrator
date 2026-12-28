@@ -1078,7 +1078,7 @@ test("/orchestrator approve guards against double execution and /orchestrator lo
   try {
     await h.plan();
     await h.run("approve");
-    assert.match(h.state.notes.at(-1)!, /already executing/);
+    assert.match(h.state.notes.at(-1)!, /already starting or running/);
     await h.run("log 99999");
     assert.ok(h.state.notes.length > 0);
   } finally { await h.run("off"); await h.close(); }
@@ -3093,7 +3093,7 @@ test("a plan recorded while an approval waits for its tools stays unapproved, ru
     assert.match(next.state.notes.at(-1)!, /approval required[\s\S]*new|new[\s\S]*approval required/);
     assert.equal(next.hung.started, 0);
     await next.run("approve", after);
-    assert.doesNotMatch(next.state.notes.join("\n"), /already executing/);
+    assert.doesNotMatch(next.state.notes.join("\n"), /already starting or running/);
     await until(() => next.hung.started === 1);
   } finally {
     const end = next.make("replaced while approving", AGENT_DIR);
@@ -3272,3 +3272,20 @@ test("a plan recorded while another's start waits is approved at once", async ()
     assert.equal(await h.blocked(ctx), false);
   } finally { await close(); }
 });
+
+test("a second approval is answered in the same words while the plan starts and once it runs", async () => {
+  const { h, mcp, ctx, record, close } = await heldPlan();
+  try {
+    await record();
+    mcp.hold();
+    const first = h.run("approve", ctx);
+    await until(mcp.waiting);
+    await h.run("approve", ctx);
+    const starting = h.state.notes.at(-1);
+    mcp.release();
+    await first;
+    await h.run("approve", ctx);
+    assert.equal(h.state.notes.at(-1), starting);
+  } finally { await close(); }
+});
+
