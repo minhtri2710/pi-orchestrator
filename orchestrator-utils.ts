@@ -8,7 +8,7 @@ export type Step = { id: string; task: string; files?: string[]; verify?: string
   /** What the executor reported when it completed the step, whole. */
   evidence?: string };
 /** The executor the planner chose for one plan: its tools (omitted, every tool it has by default) and its model, picked or resolved from a level when the plan was recorded (omitted, the configured executor role). */
-export type ExecutorSetup = { tools?: string[]; model?: string; thinking?: ModelThinkingLevel };
+type ExecutorSetup = { tools?: string[]; model?: string; thinking?: ModelThinkingLevel };
 /** `executor` is where the plan executor conversation lives, so a restart finds it again; `model` is its model as
  * the footer shows it. `setup` is the planner's choice of its tools and model. `direct`, decided at the first
  * approval, runs the plan in the session itself with no executor conversation. */
@@ -76,7 +76,6 @@ export function resumePlan(value: Plan): Plan {
   return value;
 }
 
-/** The mode's system prompt section for the current phase. */
 export type PhaseKind = "plan" | "execute" | "direct" | "review";
 /** The phase a plan is in: the executor running it, the session running it directly, the planner reviewing it, or planning. */
 export function phaseOf(value: Plan | undefined, executionApproved: boolean): PhaseKind {
@@ -346,9 +345,9 @@ export function goalRules(task: string): string {
   ].join("\n");
 }
 /** The follow-up goal mode sends when a run settles without the goal marked met. */
-export function goalAuditPrompt(task: string, round: number, max = GOAL_MAX_ROUNDS): string {
+export function goalAuditPrompt(task: string, round: number): string {
   return [
-    `[goal audit ${round}/${max}] The goal is not marked complete. Goal: ${brief(task, 200)}`,
+    `[goal audit ${round}/${GOAL_MAX_ROUNDS}] The goal is not marked complete. Goal: ${brief(task, 200)}`,
     "Audit before you continue: list each deliverable of the goal and, for each, the concrete evidence that it is done (commands with exit status, files with line numbers), or what is still missing.",
     `Then do the next missing piece of work. When every deliverable has evidence, end your reply with ${
       GOAL_COMPLETE} alone on its last line. If you are blocked on the user, say what you need and end your reply with ${GOAL_BLOCKED} alone on its last line instead.`,

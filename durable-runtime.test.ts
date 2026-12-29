@@ -92,7 +92,7 @@ async function orchestratorHarness(config?: Config, settings: object = {}) {
   const ctx = make();
   const run = (command: string, c = ctx) => commands.orchestrator.handler(command, c);
   const plan = (c = ctx) => tools.orchestrator_plan.execute("t", { goal: "g", steps: [{ id: "one", task: "do" }] }, undefined, undefined, c);
-  const review = (action: string, stepId?: string, c = ctx) => tools.orchestrator_review.execute("t", { action, stepId, evidence: "e" }, undefined, undefined, c);
+  const review = (action: string, c = ctx) => tools.orchestrator_review.execute("t", { action, evidence: "e" }, undefined, undefined, c);
   /** Whether the mode is on and the plan is not executing, as /orchestrator status shows it. */
   const blocked = async (c = ctx) => {
     const notes = state.notes.length, entries = state.entries.length;
@@ -2434,7 +2434,7 @@ for (const how of ["an answer to its question", "a resume"] as const)
       await until(() => reviews(t.h).length === 1);
       await new Promise((resolve) => setTimeout(resolve, 100));
       const quit = await quitAtSave(t.h, t.ctx, () => true);
-      await Promise.resolve(answer ? t.h.tools.orchestrator_message.execute("t", { text: "8080" }, undefined, undefined, t.ctx) : t.h.review("resume", undefined, t.ctx)).catch(() => {});
+      await Promise.resolve(answer ? t.h.tools.orchestrator_message.execute("t", { text: "8080" }, undefined, undefined, t.ctx) : t.h.review("resume", t.ctx)).catch(() => {});
       await quit();
       await t.reopen();
       assert.match(await t.status(), /EXECUTE · approved/);
@@ -2570,12 +2570,12 @@ for (const sender of ["a resume", "a message", "a model switch"] as const) for (
       let stored = "";
       const seen = await duringExecutorCommit(t.ctx, async () => {
         if (stopper === "off") await t.h.run("off", t.ctx);
-        else await t.h.review("replan", undefined, t.ctx);
+        else await t.h.review("replan", t.ctx);
         await t.h.run("status", t.ctx);
         stored = t.h.state.notes.at(-1)!.split("\n\nRecent traces")[0]!;
       });
       const before = calls;
-      if (sender === "a resume") await assert.rejects(t.h.review("resume", undefined, t.ctx), /stopped meanwhile, so it does not carry on/);
+      if (sender === "a resume") await assert.rejects(t.h.review("resume", t.ctx), /stopped meanwhile, so it does not carry on/);
       else if (sender === "a message") await assert.rejects(t.h.tools.orchestrator_message.execute("t", { text: "more" }, undefined, undefined, t.ctx), /stopped meanwhile, so it does not carry on/);
       else first.release();
       await until(() => seen.hit);
@@ -2635,12 +2635,12 @@ for (const sender of ["a resume", "a message"] as const) for (const stopper of [
         const conversation = (await find(...args))!, commit = conversation.commit.bind(conversation);
         (conversation as any).commit = async (...change: Parameters<typeof commit>) => {
           const written = await commit(...change);
-          if (!hit) { hit = true; if (stopper === "off") await t.h.run("off", t.ctx); else await t.h.review("replan", undefined, t.ctx); }
+          if (!hit) { hit = true; if (stopper === "off") await t.h.run("off", t.ctx); else await t.h.review("replan", t.ctx); }
           return written;
         };
         return conversation;
       };
-      await assert.rejects(sender === "a resume" ? t.h.review("resume", undefined, t.ctx) : t.h.tools.orchestrator_message.execute("t", { text: "more" }, undefined, undefined, t.ctx), /stopped meanwhile, so it does not carry on/);
+      await assert.rejects(sender === "a resume" ? t.h.review("resume", t.ctx) : t.h.tools.orchestrator_message.execute("t", { text: "more" }, undefined, undefined, t.ctx), /stopped meanwhile, so it does not carry on/);
       await new Promise((resolve) => setTimeout(resolve, 150));
       assert.equal(await liveRuns(t.ctx), 0);
       const stored = (await t.h.run("status", t.ctx), t.h.state.notes.at(-1)!.split("\n\nRecent traces")[0]);
@@ -2747,7 +2747,7 @@ test("a plan finished after it was opened again does not come back in review", a
     await step({ action: "complete_step", stepId: "two", evidence: "e" });
     await first.quit();
     const second = await session.open();
-    await second.h.review("finish", undefined, second.ctx);
+    await second.h.review("finish", second.ctx);
     await second.quit();
     assert.match(await (await session.open()).status(), /^COMPLETE/);
   } finally { await session.done(); }
@@ -2880,7 +2880,7 @@ test("a step's evidence survives /tree, a /reload and a quit, and comes back aft
     const last = reopened.make("evidence", AGENT_DIR);
     await reopened.start(last);
     await reopened.modeOn(last);
-    await reopened.review("resume", undefined, last);
+    await reopened.review("resume", last);
     await complete("four", "after reopening");
     await sent(reopened);
     assert.match(reviewOf(reopened), /\nStep one · evidence \(first 2000 of 3005 characters\): kept x+\nStep two · evidence: reloaded after this\nStep three · evidence: quit after this\nStep four · Latest evidence: after reopening/);
@@ -3226,7 +3226,7 @@ test("a review cannot resume a plan whose approval waits for tools", async () =>
     mcp.hold();
     const approving = h.run("approve", ctx);
     await until(mcp.waiting);
-    await assert.rejects(h.review("resume", undefined, ctx), /already starting/);
+    await assert.rejects(h.review("resume", ctx), /already starting/);
     mcp.release();
     await approving;
     await until(() => h.hung.started >= 1);

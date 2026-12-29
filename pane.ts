@@ -10,7 +10,7 @@ export type DiffResult = { stat: string; diff: string; untracked: string[] } | {
  * user's choice and the caller acts on the plan as it is then. `notes` are the review notes by step id, kept by the
  * caller across openings of the pane; the pane edits them in place.
  */
-export type ReviewSource = { plan: Plan; status: string; canApprove: boolean; notes: Map<string, string>; diff(signal?: AbortSignal): Promise<DiffResult> };
+type ReviewSource = { plan: Plan; status: string; canApprove: boolean; notes: Map<string, string>; diff(signal?: AbortSignal): Promise<DiffResult> };
 /** approve: the user approved the plan and it should run; send: the notes go back to the planner. */
 export type ReviewChoice = "approve" | "send" | undefined;
 type Theme = { fg(color: string, text: string): string; bg(color: string, text: string): string };
@@ -58,7 +58,7 @@ export function reviewNotesMessage(plan: Plan, notes: ReadonlyMap<string, string
 }
 
 /** A step's detail: its task, files, checks, replan conditions and the user's note, as plain lines before wrapping. */
-export function stepDetail(step: Step, index: number, note: string | undefined): { text: string; tone: "accent" | "muted" | "warning" | "text" }[] {
+function stepDetail(step: Step, index: number, note: string | undefined): { text: string; tone: "accent" | "muted" | "warning" | "text" }[] {
   const lines: { text: string; tone: "accent" | "muted" | "warning" | "text" }[] = [{ text: `${index + 1}. ${step.id} · ${step.status}`, tone: "accent" }, { text: step.task, tone: "text" }];
   if (step.files?.length) lines.push({ text: `Files: ${step.files.join(", ")}`, tone: "muted" });
   for (const check of step.verify ?? []) lines.push({ text: `Verify: ${check}`, tone: "muted" });

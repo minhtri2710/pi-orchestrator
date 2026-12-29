@@ -39,7 +39,7 @@ export const HOST = "orchestrator";
 export type ExecutorRef = { conversationId: number; submissionId: number };
 export type StepCall = { action: "complete_step" | "replan" | "ask"; stepId?: string; evidence: string };
 
-export type StepHandler = (call: StepCall) => Promise<string>;
+type StepHandler = (call: StepCall) => Promise<string>;
 /**
  * The executor conversations' step handlers, keyed by conversation: a call is answered only by the handler of the conversation it comes from.
  * On globalThis because a runtime kept across /reload keeps the tool of the module that created it, which must find the handler of the module that is live now.
@@ -173,7 +173,7 @@ export async function startExecutor(runtime: DurableRuntime, cwd: string, settin
 }
 
 /** Stores the run a commit admits in that same commit, so no quit can leave the plan following an older one. */
-export type RecordRun = (tx: Tx, submissionId: number) => Promise<void>;
+type RecordRun = (tx: Tx, submissionId: number) => Promise<void>;
 
 /** Sends the executor a message: it steers a run in progress and starts a new run when the executor is idle. */
 export async function sendToExecutor(runtime: DurableRuntime, ref: ExecutorRef, content: string, record: RecordRun) {
@@ -198,7 +198,7 @@ export async function executorRunning(runtime: DurableRuntime, submissionId: num
 }
 
 /** How a run of the executor ended: with an answer, because it was aborted, or without one; a run that ended unanswered keeps its reason and detail. */
-export type Outcome = { status: "done" | "aborted" | "failed"; text: string; reason?: string; detail?: JsonValue };
+type Outcome = { status: "done" | "aborted" | "failed"; text: string; reason?: string; detail?: JsonValue };
 /** Waits for the run that the submission started. One watcher per submission in this process, however many starts or reloads ask. */
 export async function watchRun(runtime: DurableRuntime, ref: ExecutorRef, submissionId: number, stopContext: Context = BACKGROUND_CONTEXT): Promise<Outcome | undefined> {
   if (runtime.settling.has(submissionId)) return undefined;
@@ -235,7 +235,7 @@ export async function watchRun(runtime: DurableRuntime, ref: ExecutorRef, submis
  * submission and the model, the models tried when none is left, `{ busy: true }` when a run already goes on, or undefined
  * when the conversation or model is missing or its model is in no level.
  */
-export type SwitchExecutorResult = { submissionId: number; next: ResolvedLevel; attempted: string[] } | { attempted: string[] } | { busy: true };
+type SwitchExecutorResult = { submissionId: number; next: ResolvedLevel; attempted: string[] } | { attempted: string[] } | { busy: true };
 export async function switchExecutorModel(runtime: DurableRuntime, ref: ExecutorRef, registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, attempted: readonly string[], failure: JsonValue | undefined, record: (tx: Tx, submissionId: number, next: ResolvedLevel, attempted: string[]) => Promise<void>): Promise<SwitchExecutorResult | undefined> {
   const conversation = await runtime.harness.conversation(ref.conversationId as ConversationId, BACKGROUND_CONTEXT);
   const current = conversation && (await conversation.agent(BACKGROUND_CONTEXT)).model;
