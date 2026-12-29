@@ -10,6 +10,7 @@ For people who already use pi-orchestrator and want the details. New here? Start
 - [Reviewing a plan](#reviewing-a-plan)
 - [Working with an executor](#working-with-an-executor)
 - [When the executor's model fails](#when-the-executors-model-fails)
+- [Moving around with /tree](#moving-around-with-tree)
 - [Closing and reopening Pi](#closing-and-reopening-pi)
 - [Goal mode](#goal-mode)
 - [What is blocked, and what is not](#what-is-blocked-and-what-is-not)
