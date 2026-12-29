@@ -21,6 +21,11 @@
     "@earendil-works/pi-tui": ">=1.11.0",
     "typebox": ">=1.4.7"
   },
+  "files": [
+    "*.ts",
+    "!*.test.ts",
+    "docs"
+  ],
   "pi": {
     "extensions": [
       "./index.ts"
