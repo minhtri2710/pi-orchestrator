@@ -87,6 +87,7 @@ test("brief keeps one short sentence, and the status is markdown with one item p
   assert.equal(brief("\n  spaced   out\nsecond line"), "spaced out");
   assert.equal(brief("x".repeat(100), 10), "x".repeat(9) + "\u2026");
   assert.equal(brief("v1.2 is out"), "v1.2 is out");
+  assert.equal(brief("xx\u{1f600}yy", 4), "xx\u2026", "an emoji on the limit is dropped whole");
   const plan = fixture();
   plan.steps[0].status = "done";
   plan.steps[1].status = "running";

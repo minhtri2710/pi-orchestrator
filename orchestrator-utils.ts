@@ -187,17 +187,19 @@ export function planSituation(value: Plan | undefined, executing: boolean): stri
   if (running) return `${at} is in review: the executor stopped at step ${running}. Call orchestrator_review(resume) with a note to send it back, orchestrator_plan for a corrected plan, or orchestrator_review(replan).`;
   return `${at} is in review and every step is done. Call orchestrator_review(finish) once the evidence proves the goal; otherwise record corrective steps with orchestrator_plan, or call orchestrator_review(replan).`;
 }
+/** Text cut with an ellipsis past `max` characters, never inside a surrogate pair. */
+export function cut(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}\u2026` : text;
+}
 /** A goal or task in one short line: its first line, up to the first sentence end, cut with an ellipsis past `max` characters. */
 export function brief(text: string, max = 60): string {
   const flat = (text.split("\n").find((line) => line.trim()) ?? "").replace(/\s+/g, " ").trim();
   const end = flat.search(/[.!?](\s|$)/);
-  const first = end < 0 ? flat : flat.slice(0, end + 1);
-  return first.length > max ? `${first.slice(0, max - 1).trimEnd()}\u2026` : first;
+  return cut(end < 0 ? flat : flat.slice(0, end + 1), max);
 }
 /** Text on one line, control characters replaced, cut with an ellipsis past `max` characters. */
 export function preview(text: string, max = 60): string {
-  const flat = replaceControlCharacters(text.replace(/\s+/g, " ").trim());
-  return flat.length > max ? `${flat.slice(0, max - 1)}\u2026` : flat;
+  return cut(replaceControlCharacters(text.replace(/\s+/g, " ").trim()), max);
 }
 /** The part of a task before its first clause break (a sentence end, or , ; : and a space), cut with an ellipsis past `max` characters: what a step is about, in a few words. */
 export function clause(text: string, max = 60): string {

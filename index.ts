@@ -10,6 +10,7 @@ import {
   applyRow,
   approvePlan,
   brief,
+  cut,
   hasOpenStep,
   planSituation,
   CONFIG_FILE,
@@ -102,8 +103,7 @@ const REPLAN_REASON_MAX = 500;
 const SHUTDOWN_SAVE_MS = 10_000;
 const configFile = () => join(getAgentDir(), CONFIG_FILE);
 function noteReplan(reason: string, anchor: string | null | undefined): ReplanNote {
-  const clean = plain(reason).replace(/\s+/g, " ").trim();
-  return { reason: clean.length > REPLAN_REASON_MAX ? `${clean.slice(0, REPLAN_REASON_MAX - 1)}…` : clean, at: new Date().toISOString(), anchor: anchor ?? null };
+  return { reason: cut(plain(reason).replace(/\s+/g, " ").trim(), REPLAN_REASON_MAX), at: new Date().toISOString(), anchor: anchor ?? null };
 }
 const ALREADY_STARTED = "Plan is already starting or running.";
 
