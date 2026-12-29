@@ -186,7 +186,7 @@ export function planSituation(value: Plan | undefined, executing: boolean): stri
   if (running) return `${at} is in review: the executor stopped at step ${running}. Call orchestrator_review(resume) with a note to send it back, orchestrator_plan for a corrected plan, or orchestrator_review(replan).`;
   return `${at} is in review and every step is done. Call orchestrator_review(finish) once the evidence proves the goal; otherwise record corrective steps with orchestrator_plan, or call orchestrator_review(replan).`;
 }
-/** Text cut with an ellipsis past `max` characters, never inside a surrogate pair. */
+/** Text cut with an ellipsis past `max` characters, never inside a surrogate pair, and with no space before the ellipsis. */
 export function cut(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}\u2026` : text;
 }
