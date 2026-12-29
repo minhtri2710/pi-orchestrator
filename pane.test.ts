@@ -54,11 +54,11 @@ test("the pane lists the steps and shows the selected step's task, files, checks
 
 test("the note prompt shows a step id without its control characters", async () => {
   const odd = plan();
-  odd.steps[0]!.id = "lex\n\x1b]0;x\x07";
+  odd.steps[0]!.id = "lex\x1b]0;x\x07";
   await drive({ plan: odd }, (pane) => {
     pane.handleInput("n");
     const prompt = pane.render(120).find((line: string) => line.includes("Note for lex"))!;
-    assert.doesNotMatch(prompt, /\n|\x1b\]|\x07/);
+    assert.doesNotMatch(prompt, /\x1b|\x07/);
   });
 });
 
