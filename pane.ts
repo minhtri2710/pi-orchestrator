@@ -142,7 +142,7 @@ export async function openReviewPane(ctx: ExtensionContext, source: ReviewSource
         if (note) bottom.push(row(theme.fg("dim", clean(note))));
         if (editing) bottom.push(...editing.input.render(inner).map(row));
         let hint: string;
-        if (editing) hint = theme.fg("warning", `Note for ${editing.id}: Enter saves (empty removes it) \u00b7 ${keys("tui.select.cancel")} discards`);
+        if (editing) hint = theme.fg("warning", `Note for ${clean(editing.id)}: Enter saves (empty removes it) \u00b7 ${keys("tui.select.cancel")} discards`);
         else if (confirming) hint = theme.fg("warning", "Approve the plan and run it? y approves \u00b7 any other key goes back");
         else hint = theme.fg("dim", [`${keys("tui.select.up")}/${keys("tui.select.down")} step`,
           `${keys("tui.select.pageUp")}/${keys("tui.select.pageDown")} scroll`, view === "diff" ? "d plan" : "d git diff", "n note",
