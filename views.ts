@@ -99,7 +99,8 @@ export class ModelsView implements Component {
   handleInput(data: string) { this.list.handleInput(data); }
   render(width: number) {
     const [line] = this.border.render(width);
-    return [line, truncateToWidth("Orchestrator models", width), ...wrapTextWithAnsi(this.hint, width), "", ...this.list.render(width), line];
+    // Cut here too: SelectList leaves its no-match line whole, and Pi stops on a line wider than the terminal.
+    return [line, truncateToWidth("Orchestrator models", width), ...wrapTextWithAnsi(this.hint, width), "", ...this.list.render(width).map((row) => truncateToWidth(row, width)), line];
   }
   invalidate() { this.list.invalidate(); }
 }
