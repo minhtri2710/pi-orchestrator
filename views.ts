@@ -74,7 +74,7 @@ export class ModelsView implements Component {
   private hint: string;
   constructor(hint: string, config: Config, models: string[], border: (text: string) => string, onChange: (row: ModelRow, value: string) => void, done: () => void) {
     this.border = new DynamicBorder(border);
-    this.hint = hint;
+    this.hint = plain(hint);
     const rowHelp = (row: ModelRow) => {
       const help = ROW_HELP[row];
       if (help !== undefined) return help;

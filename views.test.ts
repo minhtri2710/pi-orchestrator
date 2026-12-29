@@ -13,3 +13,10 @@ test("the models screen stays within a narrow terminal when a search matches no 
   for (const char of "zzz") view.handleInput(char);
   for (const line of view.render(20)) assert.ok(visibleWidth(line) <= 20, JSON.stringify(line));
 });
+
+test("the models screen shows a config error without the control characters it quotes from the file", () => {
+  let message = "";
+  try { JSON.parse("x\r\n\u001b]0;t\u0007"); } catch (error) { message = (error as Error).message; }
+  assert.match(message, /\r\n\u001b/);
+  assert.doesNotMatch(models(message).render(80).join(""), /[\r\u0007]|\u001b\]/);
+});
