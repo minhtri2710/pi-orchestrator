@@ -6,6 +6,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { closeDurableRuntime, getDurableRuntime, isOpen } from "@minhtri2710/pi-durable-shared/durable-runtime";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -281,13 +282,17 @@ test("the review the planner gets carries what the executor ran, read from its c
   } finally { await h.run("off"); await h.close(); }
 });
 
-test("the live row names the executor's latest tool call on one sanitized line under the header", async () => {
+test("the live row names the executor's latest tool call on one sanitized line under the header", async (t) => {
   const h = await orchestratorHarness({ autoApprove: true, executor: EXEC });
   h.ctx.mode = "tui";
+  t.mock.timers.enable({ apis: ["setInterval"] });
   try {
     const hang = h.hang as never;
     h.faux.setResponses([fauxAssistantMessage(fauxToolCall("bash", { command: "npm test \u001b[31m--watch" }), { stopReason: "toolUse" }), hang, hang, hang] as never);
     await h.plan();
+    await until(() => h.hung.started === 1);
+    // The row reads the executor again every third second.
+    t.mock.timers.tick(3000);
     await until(() => /executor working · bash /.test(h.state.widget?.[1] ?? ""));
     assert.equal(h.state.widget!.length, 3, "one row more than the checklist alone: the checklist keeps its header and step");
     assert.match(h.state.widget![1], /^\S executor working · bash \{"command":"npm test \\u001b\[31m--watch"\} · \d+s ago$/);
@@ -2465,11 +2470,13 @@ test("a message committed while the watcher's review is unsaved leaves a reopene
       return conversation;
     };
     let quit: Promise<void> | undefined;
-    // Every save from the watcher's on waits for the quit, so none of them is written.
+    const quitting = new AsyncLocalStorage<true>();
+    // Every save from the watcher's on waits for the quit, so none of them is written; the quit's own go through, or it would wait for itself.
     (runtime.harness as any).commit = async (...change: Parameters<typeof commit>) => {
+      if (quitting.getStore()) return commit(...change);
       watcherSaving.release();
       await sent.gate;
-      await (quit ??= end(t.h, "quit", t.ctx));
+      await (quit ??= quitting.run(true, () => end(t.h, "quit", t.ctx)));
       return commit(...change);
     };
     const message = t.h.tools.orchestrator_message.execute("t", { text: "also this" }, undefined, undefined, t.ctx).catch(() => {});
