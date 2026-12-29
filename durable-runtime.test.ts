@@ -25,7 +25,7 @@ const hangFor = (hung: { started: number; aborted: number }) => (_c: unknown, op
   if (options?.signal?.aborted) { stop(); return; }
   options?.signal?.addEventListener("abort", stop, { once: true });
 });
-const until = async (done: () => boolean) => { for (let i = 0; i < 500 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 10)); assert.ok(done(), "timed out waiting"); };
+const until = async (done: () => boolean | Promise<boolean>) => { for (let i = 0; i < 500 && !(await done()); i++) await new Promise((resolve) => setTimeout(resolve, 10)); assert.ok(await done(), "timed out waiting"); };
 /** What the executor reports through its orchestrator_step tool: the handler the orchestrator installs. */
 const step = (call: StepCall) => {
   const handler = [...stepHandlers.values()].find((held) => held);
@@ -497,7 +497,6 @@ test("RPC mode has a UI but keeps its write tools: only the TUI starts in plan m
 
 test("a plan replaced or switched off while its auto-approval settled does not start executing", async () => {
   const h = await orchestratorHarness({ autoApprove: true, executor: { model: "b/run" } });
-  const pause = () => new Promise((resolve) => setTimeout(resolve, 10));
   try {
     // Holds the plan's first state commit, so /orchestrator off lands while the plan is being recorded.
     const runtime = await getDurableRuntime(h.ctx, "pi-orchestrator");
@@ -508,9 +507,9 @@ test("a plan replaced or switched off while its auto-approval settled does not s
     runtime.harness.commit = (async (...args: Parameters<typeof commit>) => { if (!held) { held = true; await gate; } return commit(...args); }) as typeof commit;
     const recording = h.plan();
     recording.catch(() => {});
-    await pause();
+    await until(() => held);
     const off = h.run("off");
-    await pause();
+    await until(() => !h.active().includes("orchestrator_review"));
     release();
     await off;
     await assert.rejects(recording, /replaced or plan mode ended/);
@@ -520,16 +519,16 @@ test("a plan replaced or switched off while its auto-approval settled does not s
 
 test("a revoked approval is saved: a later copy with auto-approval on does not run the revoked plan", async () => {
   const h = await orchestratorHarness({ autoApprove: false });
-  const settled = () => new Promise((resolve) => setTimeout(resolve, 30));
+  const State = defineDoc<Record<string, JsonValue>>({ kind: "orchestrator.state", version: 1, scope: "session", initial: () => ({}), checkpointWhen: () => false });
   let later: Awaited<ReturnType<typeof orchestratorHarness>> | undefined;
   try {
     await h.plan();
     await h.run("approve");
+    const { harness } = await getDurableRuntime(h.ctx, "pi-orchestrator");
     await h.start();
-    await settled();
+    await until(async () => ((await harness.snapshot(State, BACKGROUND_CONTEXT))!.plan as any).approved === false);
     later = await orchestratorHarness({ autoApprove: true });
     await later.start(h.ctx);
-    await settled();
     assert.equal(await later.blocked(h.ctx), true, "the plan waits for approval instead of resuming");
   } finally { await later?.close(); await h.run("off"); await h.close(); }
 });
@@ -541,7 +540,7 @@ test("a new session with no saved state starts without the old session's plan wi
     assert.ok(h.state.widget, "the old session shows its plan");
     const next = h.make();
     await h.start(next);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await h.modeOn(next);
     assert.equal(h.state.widget, undefined);
     await closeDurableRuntime(next, "pi-orchestrator");
   } finally { await h.run("off"); await h.close(); }
@@ -1686,8 +1685,7 @@ test("a reload lets the next instance adopt the executor but closes an abandoned
     await h.shutdown("reload");
     t.mock.timers.tick(RELOAD_GRACE_MS);
     t.mock.timers.reset();
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(isOpen(h.ctx, "pi-orchestrator", runtime), false);
+    await until(() => !isOpen(h.ctx, "pi-orchestrator", runtime));
     await until(() => h.hung.aborted === 1);
   } finally { t.mock.timers.reset(); await h.close(); }
 });
@@ -2580,8 +2578,8 @@ for (const sender of ["a resume", "a message", "a model switch"] as const) for (
       else first.release();
       await until(() => seen.hit);
       await new Promise((resolve) => setTimeout(resolve, 150));
+      await until(async () => await liveRuns(t.ctx) === 0);
       assert.equal(calls, before, "the executor is not asked again");
-      assert.equal(await liveRuns(t.ctx), 0);
       assert.equal(switched, false);
       assert.doesNotMatch(t.h.state.statuses["pi-orchestrator"] ?? "", /stopped|Error/);
       await t.h.run("status", t.ctx);
@@ -2610,8 +2608,8 @@ test("a message whose executor was replaced by a new one during its commit is no
     await assert.rejects(t.h.tools.orchestrator_message.execute("t", { text: "for the old one" }, undefined, undefined, t.ctx), /stopped meanwhile/);
     assert.ok(seen.hit);
     await new Promise((resolve) => setTimeout(resolve, 150));
-    assert.equal(calls, 2);
-    assert.equal(await liveRuns(t.ctx), 1, "only the new executor's run");
+    await until(async () => await liveRuns(t.ctx) === 1);
+    assert.equal(calls, 2, "only the new executor's run is left");
   } finally { await t.done(); }
 });
 
@@ -2641,8 +2639,7 @@ for (const sender of ["a resume", "a message"] as const) for (const stopper of [
         return conversation;
       };
       await assert.rejects(sender === "a resume" ? t.h.review("resume", t.ctx) : t.h.tools.orchestrator_message.execute("t", { text: "more" }, undefined, undefined, t.ctx), /stopped meanwhile, so it does not carry on/);
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      assert.equal(await liveRuns(t.ctx), 0);
+      await until(async () => await liveRuns(t.ctx) === 0);
       const stored = (await t.h.run("status", t.ctx), t.h.state.notes.at(-1)!.split("\n\nRecent traces")[0]);
       assert.doesNotMatch(stored!, /· approved/);
       await end(t.h, "quit", t.ctx);
